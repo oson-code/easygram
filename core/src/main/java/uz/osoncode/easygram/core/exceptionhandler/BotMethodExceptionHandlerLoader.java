@@ -13,6 +13,7 @@ import uz.osoncode.easygram.core.stereotype.BotController;
 import uz.osoncode.easygram.core.stereotype.BotControllerAdvice;
 import uz.osoncode.easygram.core.argumentresolver.BotArgumentResolverFactory;
 import uz.osoncode.easygram.core.bind.annotation.BotExceptionHandler;
+import uz.osoncode.easygram.core.handler.ChatStateValues;
 import uz.osoncode.easygram.core.handler.invocation.MarkupApplicationFilter;
 import uz.osoncode.easygram.core.returntypehandler.BotReturnTypeHandlerFactory;
 
@@ -24,7 +25,6 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Predicate;
-import java.util.stream.Collectors;
 
 /**
  * {@link ApplicationRunner} that scans all {@link BotController}-annotated beans at
@@ -159,10 +159,7 @@ public class BotMethodExceptionHandlerLoader implements ApplicationRunner {
      */
     private static String buildExceptionHandlerKey(Class<? extends Throwable> exceptionType,
                                                    BotChatState chatState) {
-        String stateKey = chatState != null && chatState.value().length > 0
-                ? Arrays.stream(chatState.value()).sorted().collect(Collectors.joining(","))
-                : "";
-        return exceptionType.getName() + ":state:" + stateKey;
+        return exceptionType.getName() + ":state:" + ChatStateValues.key(chatState);
     }
 
     /**

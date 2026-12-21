@@ -10,7 +10,6 @@ import org.springframework.context.ApplicationContext;
 import org.springframework.core.annotation.AnnotationUtils;
 import org.springframework.util.StringUtils;
 import uz.osoncode.easygram.core.annotation.BotOrder;
-import uz.osoncode.easygram.core.bind.annotation.BotForwardChatState;
 import uz.osoncode.easygram.core.bind.annotation.BotReplyMarkup;
 import uz.osoncode.easygram.core.chatstate.BotChatState;
 import uz.osoncode.easygram.core.handler.metadataresolver.BotMetaDataDefaultResolver;
@@ -28,7 +27,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.Consumer;
-import java.util.stream.Collectors;
 
 /**
  * {@link ApplicationRunner} that scans all {@link BotController}-annotated beans at
@@ -173,7 +171,8 @@ public class BotHandlerLoader implements ApplicationRunner {
                     .forEach(m -> {
                         BotChatState methodChatState = AnnotationUtils.findAnnotation(m, BotChatState.class);
                         BotChatState effectiveChatState = Objects.nonNull(methodChatState) ? methodChatState : classChatState;
-                        boolean hasSpecificState = Objects.nonNull(effectiveChatState) && effectiveChatState.value().length > 0;
+                        // Blank values (BotChatState.ANY) and duplicates are ignored: ANY means "no restriction".
+                        boolean hasSpecificState = !ChatStateValues.requiredStates(effectiveChatState).isEmpty();
 
                         BotOrder botOrderAnnotation = AnnotationUtils.findAnnotation(m, BotOrder.class);
                         int order = Objects.nonNull(botOrderAnnotation) ? botOrderAnnotation.value() : Integer.MAX_VALUE;
@@ -186,19 +185,9 @@ public class BotHandlerLoader implements ApplicationRunner {
                                     + "' has a blank value. Provide the name of a registered @BotMarkup.");
                         }
 
-                        BotForwardChatState forwardChatState = AnnotationUtils.findAnnotation(m, BotForwardChatState.class);
-                        if (Objects.nonNull(forwardChatState) && !StringUtils.hasText(forwardChatState.value())) {
-                            throw new BeanCreationException(
-                                    "BotHandlerLoader",
-                                    "@BotForwardChatState on method '" + targetClass.getName() + "#" + m.getName()
-                                    + "' has a blank value. Provide a non-blank state name.");
-                        }
-
                         // Duplicate condition detection — fail fast, like Spring MVC on duplicate @RequestMapping
                         String tier = hasSpecificState ? "state" : useDefaultSlot ? "default" : "specific";
-                        String stateKey = hasSpecificState
-                                ? Arrays.stream(effectiveChatState.value()).sorted().collect(Collectors.joining(","))
-                                : "";
+                        String stateKey = ChatStateValues.key(effectiveChatState);
                         String handlerDesc = targetClass.getName() + "#" + m.getName();
                         Annotation annotation = AnnotationUtils.findAnnotation(m, resolver.getAnnotationType());
                         List<String> values = extractAnnotationValues(annotation);

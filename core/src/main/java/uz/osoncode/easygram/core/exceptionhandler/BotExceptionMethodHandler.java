@@ -5,6 +5,7 @@ import uz.osoncode.easygram.core.argumentresolver.BotArgumentResolverFactory;
 import uz.osoncode.easygram.core.chatstate.BotChatState;
 import uz.osoncode.easygram.core.chatstate.BotChatStateService;
 import uz.osoncode.easygram.core.exception.BotHandlerException;
+import uz.osoncode.easygram.core.handler.ChatStateValues;
 import uz.osoncode.easygram.core.handler.invocation.BotHandlerInvocationContext;
 import uz.osoncode.easygram.core.markup.MarkupAware;
 import uz.osoncode.easygram.core.model.BotRequest;
@@ -79,10 +80,10 @@ public class BotExceptionMethodHandler<T extends Throwable> {
     private final BotChatStateService botChatStateService;
 
     /**
-     * The effective {@link BotChatState} annotation (method-level wins over class-level).
-     * {@code null} means no state restriction — the handler applies to any state.
+     * Normalised states required by the effective {@link BotChatState} annotation (method-level
+     * wins over class-level). Empty means no state restriction — the handler applies to any state.
      */
-    private final BotChatState chatState;
+    private final Set<String> requiredStates;
 
     /**
      * Predicate that restricts this advice handler to specific controller classes.
@@ -149,7 +150,7 @@ public class BotExceptionMethodHandler<T extends Throwable> {
         this.botArgumentResolverFactory = botArgumentResolverFactory;
         this.botReturnTypeHandlerFactory = botReturnTypeHandlerFactory;
         this.botChatStateService = botChatStateService;
-        this.chatState = chatState;
+        this.requiredStates = ChatStateValues.requiredStates(chatState);
         this.markupApplicationFilter = markupApplicationFilter;
         this.controllerScopePredicate = controllerScopePredicate;
     }
@@ -201,17 +202,13 @@ public class BotExceptionMethodHandler<T extends Throwable> {
      * <ul>
      *   <li>No {@link BotChatState} annotation is present (no restriction).</li>
      *   <li>The {@link BotChatStateService} is unavailable (module not present).</li>
-     *   <li>The declared state set is empty (matches any state).</li>
+     *   <li>The declared state set has no non-blank values (matches any state).</li>
      * </ul>
      * Returns {@code false} when the chat is absent, the current state is {@code null},
      * or the current state is not in the declared set.
      */
     private boolean matchesChatState(BotRequest botRequest) {
-        if (Objects.isNull(chatState) || Objects.isNull(botChatStateService)) {
-            return true;
-        }
-        Set<String> requiredStates = Set.of(chatState.value());
-        if (requiredStates.isEmpty()) {
+        if (requiredStates.isEmpty() || Objects.isNull(botChatStateService)) {
             return true;
         }
         if (Objects.isNull(botRequest.getChat())) {

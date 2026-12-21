@@ -17,8 +17,8 @@ import java.util.Set;
  * <ol>
  *   <li>Returns {@code true} immediately if no {@link BotChatStateService} is available
  *       in the application context (state checking is disabled)</li>
- *   <li>Returns {@code true} immediately if the effective {@link BotChatState} has an
- *       empty value array (i.e. matches any state)</li>
+ *   <li>Returns {@code true} immediately if the effective {@link BotChatState} has no
+ *       non-blank values (i.e. matches any state; {@link BotChatState#ANY} is blank)</li>
  *   <li>Returns {@code false} if the request has no associated chat</li>
  *   <li>Returns {@code false} if the current chat state is {@code null} (no state set)</li>
  *   <li>Returns {@code true} only if the current state is contained in the required set</li>
@@ -33,7 +33,9 @@ import java.util.Set;
 public class BotChatStateCondition implements BotHandlerCondition {
 
     private final BotChatStateService botChatStateService;
-    private final BotChatState effectiveChatState;
+
+    /** Normalised required states (blank values dropped, de-duplicated); empty = no restriction. */
+    private final Set<String> requiredStates;
 
     /**
      * Creates a new chat-state condition.
@@ -44,7 +46,7 @@ public class BotChatStateCondition implements BotHandlerCondition {
      */
     public BotChatStateCondition(BotChatStateService botChatStateService, BotChatState effectiveChatState) {
         this.botChatStateService = botChatStateService;
-        this.effectiveChatState = effectiveChatState;
+        this.requiredStates = ChatStateValues.requiredStates(effectiveChatState);
     }
 
     /**
@@ -55,11 +57,7 @@ public class BotChatStateCondition implements BotHandlerCondition {
      */
     @Override
     public boolean matches(BotRequest botRequest) {
-        if (Objects.isNull(effectiveChatState) || Objects.isNull(botChatStateService)) {
-            return true;
-        }
-        Set<String> states = Set.of(effectiveChatState.value());
-        if (states.isEmpty()) {
+        if (requiredStates.isEmpty() || Objects.isNull(botChatStateService)) {
             return true;
         }
         if (Objects.isNull(botRequest.getChat())) {
@@ -71,10 +69,10 @@ public class BotChatStateCondition implements BotHandlerCondition {
             log.trace("State check failed: no current state for chatId={}", botRequest.getChat().getId());
             return false;
         }
-        boolean matches = states.contains(currentState);
+        boolean matches = requiredStates.contains(currentState);
         if (!matches) {
             log.trace("State check failed: chatId={} currentState={} requiredStates={}",
-                    botRequest.getChat().getId(), currentState, states);
+                    botRequest.getChat().getId(), currentState, requiredStates);
         }
         return matches;
     }

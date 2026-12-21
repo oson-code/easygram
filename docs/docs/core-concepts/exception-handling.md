@@ -248,7 +248,7 @@ Two handlers are duplicates when **both** of the following are identical:
 | Dimension | Description |
 |---|---|
 | Exception type | The fully-qualified exception class name |
-| Effective `@BotChatState` | Method-level annotation takes precedence over class-level; no annotation = empty state |
+| Effective `@BotChatState` | Method-level annotation takes precedence over class-level; no annotation (or `BotChatState.ANY`) = empty state; values are de-duplicated and sorted |
 
 ### What is NOT a duplicate
 

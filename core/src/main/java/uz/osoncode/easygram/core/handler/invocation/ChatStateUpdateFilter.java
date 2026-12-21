@@ -6,6 +6,7 @@ import org.springframework.core.annotation.AnnotationUtils;
 import uz.osoncode.easygram.core.bind.annotation.BotClearChatState;
 import uz.osoncode.easygram.core.bind.annotation.BotForwardChatState;
 import uz.osoncode.easygram.core.chatstate.BotChatStateService;
+import uz.osoncode.easygram.core.util.Strings;
 
 import java.lang.reflect.InvocationTargetException;
 import java.util.Objects;
@@ -24,7 +25,8 @@ import java.util.Optional;
  * <p>State transition rules (sourced from method annotations via {@link AnnotationUtils}):</p>
  * <ol>
  *   <li>If {@link BotClearChatState} is present → set state to {@code null}</li>
- *   <li>Else if {@link BotForwardChatState} is present → set state to {@code value()}</li>
+ *   <li>Else if {@link BotForwardChatState} is present → set state to {@code value()}, or
+ *       clear it when the value is blank ({@link BotForwardChatState#ANY})</li>
  *   <li>If {@link BotChatStateService} is absent or the request has no chat → both annotations
  *       are silently ignored.</li>
  * </ol>
@@ -73,6 +75,13 @@ public class ChatStateUpdateFilter implements BotHandlerInvocationFilter {
             BotForwardChatState forwardAnnotation =
                     AnnotationUtils.findAnnotation(context.getMethod(), BotForwardChatState.class);
             if (Objects.nonNull(forwardAnnotation)) {
+                if (Strings.isBlank(forwardAnnotation.value())) {
+                    // @BotForwardChatState(BotForwardChatState.ANY) — documented as "reset to no state"
+                    log.debug("Forwarding to blank state (ANY) clears chat state: chatId={} method='{}'",
+                            chatId, context.getMethod().getName());
+                    service.clearState(chatId);
+                    return;
+                }
                 log.debug("Forwarding chat state: chatId={} newState='{}' method='{}'",
                         chatId, forwardAnnotation.value(), context.getMethod().getName());
                 service.setState(chatId, forwardAnnotation.value());
