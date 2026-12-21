@@ -104,6 +104,11 @@ public class MarkupApplicationFilter implements BotHandlerInvocationFilter {
                 if (Objects.nonNull(clearMarkup)) {
                     log.debug("Clearing markup for method '{}'", context.getMethod().getName());
                     context.setReturnValue(markupAware.removeMarkup());
+                } else if (markupAware.isRemoveMarkup()) {
+                    // An explicit removeMarkup() on the return value overrides every fallback
+                    // (@BotReplyMarkup, state-bound keyboard) — see MarkupAware precedence rules.
+                    log.debug("Return value of method '{}' removes markup — skipping markup fallbacks",
+                            context.getMethod().getName());
                 } else if (Objects.nonNull(replyMarkup)
                         && Objects.isNull(markupAware.getKeyboard())
                         && Objects.isNull(markupAware.getMarkupId())) {

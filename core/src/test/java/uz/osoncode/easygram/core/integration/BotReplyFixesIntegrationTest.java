@@ -7,8 +7,10 @@ import org.telegram.telegrambots.meta.api.methods.AnswerCallbackQuery;
 import org.telegram.telegrambots.meta.api.methods.send.SendMessage;
 import org.telegram.telegrambots.meta.api.methods.updatingmessages.EditMessageText;
 import org.telegram.telegrambots.meta.api.objects.LinkPreviewOptions;
+import org.telegram.telegrambots.meta.api.objects.replykeyboard.ReplyKeyboardRemove;
 import uz.osoncode.easygram.core.autoconfigure.CoreAutoConfiguration;
 import uz.osoncode.easygram.core.bind.annotation.BotCallbackQuery;
+import uz.osoncode.easygram.core.bind.annotation.BotReplyMarkup;
 import uz.osoncode.easygram.core.bind.annotation.BotText;
 import uz.osoncode.easygram.core.handler.BotHandlerLoader;
 import uz.osoncode.easygram.core.model.BotResponse;
@@ -104,6 +106,20 @@ class BotReplyFixesIntegrationTest {
         });
     }
 
+    @Test
+    void explicitRemoveMarkup_winsOverBotReplyMarkup() {
+        runner.run(ctx -> {
+            ctx.getBean(BotHandlerLoader.class).run(null);
+            BotResponse response = IntegrationTestSupport.dispatch(ctx,
+                    BotCommandRoutingIntegrationTest.buildMessageUpdate("remove", 1L));
+
+            assertThat(response.getBotApiMethods())
+                    .singleElement()
+                    .isInstanceOfSatisfying(SendMessage.class,
+                            m -> assertThat(m.getReplyMarkup()).isInstanceOf(ReplyKeyboardRemove.class));
+        });
+    }
+
     @BotController
     public static class ReplyController {
 
@@ -126,6 +142,12 @@ class BotReplyFixesIntegrationTest {
         @BotCallbackQuery("alert-cb")
         public PlainReply alertCallback() {
             return PlainReply.of("careful").withCallbackAlert();
+        }
+
+        @BotText("remove")
+        @BotReplyMarkup("main_menu")
+        public PlainReply remove() {
+            return PlainReply.of("bye").removeMarkup();
         }
     }
 }
