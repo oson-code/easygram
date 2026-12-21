@@ -7,6 +7,7 @@ import uz.osoncode.easygram.core.model.BotResponse;
 import java.lang.reflect.Method;
 import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
+import java.lang.reflect.WildcardType;
 import java.util.Collection;
 import java.util.Objects;
 
@@ -57,12 +58,18 @@ public class BotBotApiMethodsReturnHandler implements BotReturnTypeHandler {
         // 3. Extract generic argument: Collection<T>
         Type elementType = parameterizedType.getActualTypeArguments()[0];
 
-        // 4. Handle cases like BotApiMethod<?>
+        // 4. Unwrap wildcards: Collection<? extends BotApiMethod<?>> → BotApiMethod<?>
+        if (elementType instanceof WildcardType wt) {
+            Type[] upper = wt.getUpperBounds();
+            elementType = (upper.length > 0) ? upper[0] : Object.class;
+        }
+
+        // 5. Handle cases like BotApiMethod<?>
         if (elementType instanceof ParameterizedType pt) {
             elementType = pt.getRawType();
         }
 
-        // 5. Ensure it is BotApiMethod or subclass
+        // 6. Ensure it is BotApiMethod or subclass
         if (elementType instanceof Class<?> clazz) {
             return BotApiMethod.class.isAssignableFrom(clazz);
         }

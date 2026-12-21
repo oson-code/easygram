@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.telegram.telegrambots.meta.api.methods.AnswerCallbackQuery;
+import org.telegram.telegrambots.meta.api.methods.botapimethods.BotApiMethod;
 import org.telegram.telegrambots.meta.api.methods.send.SendMessage;
 import org.telegram.telegrambots.meta.api.methods.updatingmessages.EditMessageText;
 import org.telegram.telegrambots.meta.api.objects.LinkPreviewOptions;
@@ -16,6 +17,8 @@ import uz.osoncode.easygram.core.handler.BotHandlerLoader;
 import uz.osoncode.easygram.core.model.BotResponse;
 import uz.osoncode.easygram.core.reply.PlainReply;
 import uz.osoncode.easygram.core.stereotype.BotController;
+
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -120,6 +123,17 @@ class BotReplyFixesIntegrationTest {
         });
     }
 
+    @Test
+    void wildcardCollectionReturnType_isSent() {
+        runner.run(ctx -> {
+            ctx.getBean(BotHandlerLoader.class).run(null);
+            BotResponse response = IntegrationTestSupport.dispatch(ctx,
+                    BotCommandRoutingIntegrationTest.buildMessageUpdate("many", 1L));
+
+            assertThat(response.getBotApiMethods()).hasSize(2);
+        });
+    }
+
     @BotController
     public static class ReplyController {
 
@@ -148,6 +162,13 @@ class BotReplyFixesIntegrationTest {
         @BotReplyMarkup("main_menu")
         public PlainReply remove() {
             return PlainReply.of("bye").removeMarkup();
+        }
+
+        @BotText("many")
+        public List<? extends BotApiMethod<?>> many() {
+            return List.of(
+                    SendMessage.builder().chatId(1L).text("one").build(),
+                    SendMessage.builder().chatId(1L).text("two").build());
         }
     }
 }
