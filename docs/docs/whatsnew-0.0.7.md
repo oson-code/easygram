@@ -215,14 +215,14 @@ public BotStartTrigger warmupTrigger() {
 Analogous to how routing handler duplicates were added in this release, Easygram now also
 detects duplicate `@BotExceptionHandler` registrations at startup.
 
-If two methods inside `@BotController` beans (or two inside `@BotControllerAdvice` beans)
+If two methods inside the same `@BotController` (or two inside `@BotControllerAdvice` beans)
 declare `@BotExceptionHandler` for the **same exception type** and the **same effective
 `@BotChatState`**, the application fails to start with a `BeanCreationException`:
 
 ```
-Duplicate @BotExceptionHandler mapping detected for condition [java.lang.RuntimeException:state:]:
+Duplicate @BotExceptionHandler mapping detected for condition [com.example.OrderController|java.lang.RuntimeException:state:]:
   First  : OrderController#onRuntimeError
-  Second : PaymentController#onRuntimeErrorDuplicate
+  Second : OrderController#onRuntimeErrorDuplicate
 Remove or rename one of the conflicting exception handler methods.
 ```
 
@@ -230,6 +230,7 @@ Remove or rename one of the conflicting exception handler methods.
 
 | Dimension | Must both match |
 |---|---|
+| Scope | Both in the same `@BotController` class, or both in `@BotControllerAdvice` beans |
 | Exception type | `RuntimeException`, `TelegramApiException`, etc. |
 | Effective `@BotChatState` | Both have no state, or both have the same state value(s) |
 
@@ -278,7 +279,7 @@ concurrent load:
 |---|---|
 | **Thread-safe handler registry** | `BotHandlerRegistry` lists are now `CopyOnWriteArrayList`, preventing `ConcurrentModificationException` if handlers are iterated concurrently during hot reload |
 | **Bounded regex cache** | `@BotTextPattern` compiled patterns are cached in an LRU map capped at 512 entries, preventing unbounded heap growth when many unique patterns are dynamically generated |
-| **Stable exception handler tiebreak** | When multiple `@BotExceptionHandler` methods have equal `@BotOrder`, the winner is now deterministic (sorted by canonical class name) — no more non-deterministic handler selection across restarts |
+| **Exception handler resolution** | `@BotExceptionHandler` methods in a `@BotController` handle only that controller's exceptions and always win over `@BotControllerAdvice` handlers; within each group the most specific exception type wins. An exception that no handler matches is matched against its causes (e.g. a `TelegramApiException` wrapped by the sender), and it is routed exactly once, however many filters are in the chain |
 | **Telegram send error classification** | `BotApiMethodsSenderFilter` classifies Telegram API errors: **4xx (permanent)** are logged and suppressed; **5xx / network errors** are logged and re-thrown to your `@BotExceptionHandler` methods |
 | **RabbitMQ ACK-always policy** | `RabbitBotUpdateListener` always ACKs messages regardless of processing outcome — prevents infinite requeue loops on permanent failures |
 

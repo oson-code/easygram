@@ -2,6 +2,7 @@ package uz.osoncode.easygram.core.handler;
 
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.aop.support.AopUtils;
 import uz.osoncode.easygram.core.handler.invocation.BotHandlerInvocationContext;
 import uz.osoncode.easygram.core.handler.invocation.BotHandlerInvocationFilter;
 import uz.osoncode.easygram.core.handler.invocation.DefaultBotHandlerInvocationChain;
@@ -162,7 +163,7 @@ public class BotMethodHandler implements BotHandler {
     @Override
     public void handle(BotRequest botRequest, BotResponse botResponse) throws InvocationTargetException, IllegalAccessException {
         log.trace("Dispatching to handler: {}.{}()", bean.getClass().getSimpleName(), method.getName());
-        botRequest.setAttribute(BotRequestAttributes.CONTROLLER_CLASS, bean.getClass());
+        botRequest.setAttribute(BotRequestAttributes.CONTROLLER_CLASS, AopUtils.getTargetClass(bean));
         BotHandlerInvocationContext context = new BotHandlerInvocationContext(botRequest, botResponse, method, bean);
         new DefaultBotHandlerInvocationChain(invocationFilters).proceed(context);
     }

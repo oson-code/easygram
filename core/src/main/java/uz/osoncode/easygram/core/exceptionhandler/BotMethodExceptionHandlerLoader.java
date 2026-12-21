@@ -83,12 +83,16 @@ public class BotMethodExceptionHandlerLoader implements ApplicationRunner {
      * their {@link BotExceptionHandler} methods, respecting any {@link BotChatState} declared
      * at method or class level.
      *
-     * <p>Duplicate detection is performed within each priority group: if two
-     * {@link BotController} methods (or two {@link BotControllerAdvice} methods) declare
-     * {@link BotExceptionHandler} for the same exception type and the same chat-state
-     * condition, a {@link BeanCreationException} is thrown immediately to prevent ambiguous
-     * runtime behaviour. A controller handler and an advice handler for the same exception
-     * type are in separate priority groups and are therefore allowed to coexist.</p>
+     * <p>Handlers declared in a {@link BotController} are <em>local</em>: they only handle
+     * exceptions raised while that controller handled the update, and they take priority over
+     * {@link BotControllerAdvice} handlers. Advice handlers apply to every controller matching
+     * the advice's scope.</p>
+     *
+     * <p>Duplicate detection: two methods of the <em>same</em> {@link BotController}, or two
+     * {@link BotControllerAdvice} methods, that declare {@link BotExceptionHandler} for the same
+     * exception type and the same chat-state condition cause a {@link BeanCreationException}.
+     * Different controllers may each handle the same exception type, and a controller handler
+     * may coexist with an advice handler for the same type.</p>
      *
      * @param args application arguments (not used).
      * @throws BeanCreationException if a duplicate exception-handler condition is detected.
@@ -109,13 +113,16 @@ public class BotMethodExceptionHandlerLoader implements ApplicationRunner {
                         BotExceptionHandler botExceptionHandler = method.getAnnotation(BotExceptionHandler.class);
                         String handlerDesc = targetClass.getSimpleName() + "#" + method.getName();
                         for (Class<? extends Throwable> aClass : botExceptionHandler.value()) {
-                            String key = buildExceptionHandlerKey(aClass, effectiveChatState);
+                            // Controller handlers are local to their controller, so the same exception
+                            // may be handled independently by different controllers.
+                            String key = targetClass.getName() + "|" + buildExceptionHandlerKey(aClass, effectiveChatState);
                             checkForDuplicateExceptionHandler(controllerSeenKeys, key, handlerDesc);
                             controllerSeenKeys.put(key, handlerDesc);
                             botExceptionHandlerRegistry.register(new BotExceptionMethodHandler<>(
-                                    aClass, 0, method, bean,
+                                    aClass, BotExceptionMethodHandler.LOCAL_PRIORITY, method, bean,
                                     botArgumentResolverFactory, botReturnTypeHandlerFactory,
-                                    stateService, effectiveChatState, markupApplicationFilter));
+                                    stateService, effectiveChatState, markupApplicationFilter,
+                                    controllerClass -> controllerClass == targetClass));
                         }
                     });
         });
@@ -138,7 +145,7 @@ public class BotMethodExceptionHandlerLoader implements ApplicationRunner {
                             checkForDuplicateExceptionHandler(adviceSeenKeys, key, handlerDesc);
                             adviceSeenKeys.put(key, handlerDesc);
                             botExceptionHandlerRegistry.register(new BotExceptionMethodHandler<>(
-                                    aClass, 1, method, bean,
+                                    aClass, BotExceptionMethodHandler.ADVICE_PRIORITY, method, bean,
                                     botArgumentResolverFactory, botReturnTypeHandlerFactory,
                                     stateService, effectiveChatState, markupApplicationFilter, scopePredicate));
                         }

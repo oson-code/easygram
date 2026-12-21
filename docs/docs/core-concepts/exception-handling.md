@@ -101,6 +101,10 @@ public class AuthHandler { ... }
    receives the matched cause
 6. Default error handling (logs the unhandled exception and rethrows it to the transport)
 
+A `@BotExceptionHandler` inside a `@BotController` only handles exceptions thrown by that
+controller's own handler methods. Exceptions thrown elsewhere (another controller, a filter)
+go to `@BotControllerAdvice` handlers.
+
 ## @BotChatState on Exception Handlers
 
 `@BotExceptionHandler` methods respect `@BotChatState` — a handler annotated with a state restriction is only selected when the current chat is in one of the declared states at the time the exception occurs.
@@ -228,25 +232,28 @@ public class GlobalHandlers {
 Easygram detects duplicate `@BotExceptionHandler` registrations at application startup,
 analogous to how `BotHandlerLoader` detects duplicate routing handler mappings.
 
-If two methods inside `@BotController` beans — or two methods inside `@BotControllerAdvice`
-beans — declare `@BotExceptionHandler` for the **same exception type** and the **same
-effective `@BotChatState`**, the application fails to start with a `BeanCreationException`:
+If two methods inside the **same** `@BotController` — or two methods inside
+`@BotControllerAdvice` beans (advice handlers are global) — declare `@BotExceptionHandler` for
+the **same exception type** and the **same effective `@BotChatState`**, the application fails to
+start with a `BeanCreationException`:
 
 ```
-Duplicate @BotExceptionHandler mapping detected for condition [java.lang.RuntimeException:state:]:
+Duplicate @BotExceptionHandler mapping detected for condition [com.example.OrderController|java.lang.RuntimeException:state:]:
   First  : OrderController#onRuntimeError
-  Second : PaymentController#onRuntimeErrorDuplicate
+  Second : OrderController#onRuntimeErrorDuplicate
 Remove or rename one of the conflicting exception handler methods.
 ```
 
 ### Duplicate key formula
 
-The conflict key is: `exceptionType.getName() + ":state:" + sortedChatStateValues`
+The conflict key is: `exceptionType.getName() + ":state:" + sortedChatStateValues`, prefixed
+with the declaring controller class for `@BotController` handlers.
 
-Two handlers are duplicates when **both** of the following are identical:
+Two handlers are duplicates when **all** of the following are identical:
 
 | Dimension | Description |
 |---|---|
+| Scope | The same `@BotController` class, or both in `@BotControllerAdvice` beans |
 | Exception type | The fully-qualified exception class name |
 | Effective `@BotChatState` | Method-level annotation takes precedence over class-level; no annotation (or `BotChatState.ANY`) = empty state; values are de-duplicated and sorted |
 
@@ -261,6 +268,20 @@ public String onValidationInCheckout() { ... }
 @BotChatState("REGISTRATION")
 @BotExceptionHandler(ValidationException.class)
 public String onValidationInRegistration() { ... }
+
+// ✅ Same exception in two different @BotController classes — each handles only its own
+//    controller's exceptions, allowed
+@BotController
+public class OrderController {
+    @BotExceptionHandler(IllegalStateException.class)
+    public String onOrderError() { ... }
+}
+
+@BotController
+public class PaymentController {
+    @BotExceptionHandler(IllegalStateException.class)
+    public String onPaymentError() { ... }
+}
 
 // ✅ @BotController vs @BotControllerAdvice — separate priority groups, allowed
 @BotController
