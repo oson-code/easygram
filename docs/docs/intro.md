@@ -22,7 +22,7 @@ Easygram provides:
 - **Handler priority & exception handling** — Fine-grained control with `@BotOrder` and `@BotExceptionHandler`
 - **Multiple return types** — Return strings, API methods, collections, or localized replies
 - **Broker publishing** — Forward updates to Kafka or RabbitMQ automatically
-- **Internationalization (i18n)** — Locale-aware messages and keyboards out-of-the-box
+- **Internationalization (i18n)** — Locale-aware messages and keyboards, switched on with one property
 - **Fully customizable** — Every bean uses `@ConditionalOnMissingBean` for easy overrides
 
 ## Key Features
@@ -49,9 +49,15 @@ Switch between update sources without code changes:
 Build registration wizards and multi-step flows:
 ```java
 @BotCommand("/register")
-@BotChatState("REGISTRATION")
-@BotForwardChatState("REGISTERED")
-public String handleRegistration(String input) { ... }
+@BotForwardChatState("AWAITING_NAME")
+public String startRegistration() {
+    return "What is your name?";
+}
+
+@BotTextDefault
+@BotChatState("AWAITING_NAME")      // only fires while the chat is in this state
+@BotForwardChatState("AWAITING_AGE")
+public String collectName(@BotTextValue String name) { ... }
 ```
 
 ### Extensible
@@ -67,6 +73,7 @@ spring:
     basename: messages/bot
 easygram:
   i18n:
+    enabled: true        # off by default
     default-locale: en
 ```
 
