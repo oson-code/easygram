@@ -54,9 +54,10 @@ services:
   bot:
     image: osoncode/easygram-producer-bot:0.0.5
     build: .
+    # .env holds Spring properties (easygram.token=... is required); they are passed to the
+    # container as-is. Compose cannot interpolate ${easygram.token}: names with dots are invalid.
+    env_file: .env
     environment:
-      # ── Required — provide in .env file ───────────────────────────────────
-      easygram.token: "${easygram.token}"
 
       # ── Transport: LONG_POLLING (default) or WEBHOOK ──────────────────────
       # easygram.update.transport: WEBHOOK
