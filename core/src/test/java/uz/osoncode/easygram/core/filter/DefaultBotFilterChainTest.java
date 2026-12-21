@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.telegram.telegrambots.meta.exceptions.TelegramApiException;
 import uz.osoncode.easygram.core.dispatcher.BotDispatcher;
 import uz.osoncode.easygram.core.exceptionhandler.BotExceptionHandlerRegistry;
 import uz.osoncode.easygram.core.exceptionhandler.BotExceptionMethodHandler;
@@ -100,5 +101,61 @@ class DefaultBotFilterChainTest {
         assertThatThrownBy(() -> chain.doFilter(request, response))
                 .isSameAs(ex);
         assertThat(request.getThrowable()).isSameAs(ex);
+    }
+
+    // ── exception routing happens exactly once, at the innermost chain link ──
+
+    private static BotFilter passThroughFilter() {
+        return (req, resp, chain) -> chain.doFilter(req, resp);
+    }
+
+    @Test
+    void unhandledException_withOuterFilters_routedOnceAndRethrownAsIs() throws Exception {
+        RuntimeException ex = new RuntimeException("unhandled");
+        doThrow(ex).when(dispatcher).dispatch(any(), any());
+        when(exceptionRegistry.getBotHandlers()).thenReturn(List.of());
+
+        DefaultBotFilterChain chain = new DefaultBotFilterChain(
+                List.of(passThroughFilter(), passThroughFilter()), dispatcher, exceptionRegistry);
+
+        assertThatThrownBy(() -> chain.doFilter(request, response)).isSameAs(ex);
+        // Before the fix every enclosing chain link consulted the handlers (and logged) again.
+        verify(exceptionRegistry, times(1)).getBotHandlers();
+    }
+
+    @Test
+    void exceptionHandlerThatThrows_withOuterFilters_invokedOnce() throws Exception {
+        RuntimeException ex = new RuntimeException("dispatch failed");
+        doThrow(ex).when(dispatcher).dispatch(any(), any());
+
+        @SuppressWarnings("unchecked")
+        BotExceptionMethodHandler<RuntimeException> exHandler = mock(BotExceptionMethodHandler.class);
+        when(exHandler.supports(ex, request)).thenReturn(true);
+        doThrow(new IllegalStateException("handler failed")).when(exHandler).handle(request, response, ex);
+        when(exceptionRegistry.getBotHandlers()).thenReturn(List.of(exHandler));
+
+        DefaultBotFilterChain chain = new DefaultBotFilterChain(
+                List.of(passThroughFilter(), passThroughFilter()), dispatcher, exceptionRegistry);
+
+        assertThatThrownBy(() -> chain.doFilter(request, response)).isSameAs(ex);
+        verify(exHandler, times(1)).handle(request, response, ex);
+    }
+
+    @Test
+    void wrappedCheckedException_isRoutedToHandlerForTheCause() throws Exception {
+        TelegramApiException cause = new TelegramApiException("telegram down");
+        RuntimeException wrapper = new RuntimeException("send failed", cause);
+        doThrow(wrapper).when(dispatcher).dispatch(any(), any());
+
+        @SuppressWarnings("unchecked")
+        BotExceptionMethodHandler<TelegramApiException> exHandler = mock(BotExceptionMethodHandler.class);
+        when(exHandler.supports(any(), eq(request)))
+                .thenAnswer(inv -> inv.getArgument(0) instanceof TelegramApiException);
+        when(exceptionRegistry.getBotHandlers()).thenReturn(List.of(exHandler));
+
+        DefaultBotFilterChain chain = new DefaultBotFilterChain(List.of(), dispatcher, exceptionRegistry);
+        chain.doFilter(request, response);
+
+        verify(exHandler).handle(request, response, cause);
     }
 }

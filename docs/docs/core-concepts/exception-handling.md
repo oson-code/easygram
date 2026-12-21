@@ -96,7 +96,10 @@ public class AuthHandler { ... }
 2. Generic handler in the same `@BotController`
 3. Most specific, state-matched handler in `@BotControllerAdvice` (matching scope)
 4. Generic handler in `@BotControllerAdvice`
-5. Default error handling (logs unhandled exception)
+5. If no handler matches the exception, steps 1–4 are repeated for its cause, then the cause's
+   cause, and so on (e.g. a `TelegramApiException` wrapped in a `RuntimeException`); the handler
+   receives the matched cause
+6. Default error handling (logs the unhandled exception and rethrows it to the transport)
 
 ## @BotChatState on Exception Handlers
 
