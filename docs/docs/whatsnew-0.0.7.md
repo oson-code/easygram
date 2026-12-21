@@ -160,20 +160,22 @@ public String onRegister() { ... }
 
 ## 4. Observability — Error Counter with `exception` Tag
 
-The `easygram.update.error_total` counter now carries an **`exception`** tag containing the
-simple class name of the exception that caused the error. This enables alert rules and
-dashboards to distinguish error types:
+A new **`easygram.handler.errors`** counter (Prometheus: `easygram_handler_errors_total`) is
+incremented for every update whose processing threw an exception. It carries an **`exception`**
+tag containing the simple class name of the exception, so alert rules and dashboards can
+distinguish error types:
 
-**Before (0.0.6):** `easygram.update.error_total` — single counter, no breakdown.
+**Before (0.0.6):** errors were only visible through the `error` tag of the `easygram.update`
+observation — no breakdown by exception type.
 
-**After (0.0.7):** `easygram.update.error_total{exception="IllegalStateException"}` — one time series per exception type.
+**After (0.0.7):** `easygram.handler.errors{exception="IllegalStateException"}` — one time series per exception type.
 
 ```promql
-# Alert if any error type exceeds 10/min
-rate(easygram_update_error_total[1m]) > 10
+# Alert if the error rate exceeds 10/min
+sum(rate(easygram_handler_errors_total[1m])) * 60 > 10
 
 # Show top error types over the last hour
-topk(5, sum(increase(easygram_update_error_total[1h])) by (exception))
+topk(5, sum(increase(easygram_handler_errors_total[1h])) by (exception))
 ```
 
 **Graceful no-op without Micrometer:** The `core-observability` module now starts and registers

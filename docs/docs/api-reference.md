@@ -2589,7 +2589,7 @@ Auto-configured when `core-observability` is on the classpath via `BotActuatorAu
 |---|---|
 | `BotHealthIndicator` | Spring Boot actuator health check — reports `UP`/`DOWN` based on bot connectivity |
 | `BotInfoContributor` | Actuator `/info` endpoint — exposes bot username, id, and active transport type |
-| `BotObservabilityFilter` | `BotFilter` at `BotFilterOrder.OBSERVATION` — wraps every update in a Micrometer observation span; emits `easygram.update` timing metric and `easygram.update.error_total` counter (tagged with `exception` class name since 0.0.7). `MeterRegistry` is optional since 0.0.7 — module starts gracefully without Micrometer. |
+| `BotObservabilityFilter` | `BotFilter` at `BotFilterOrder.OBSERVATION` — wraps every update in a Micrometer observation span; emits `easygram.update` timing metric and, since 0.0.7, the `easygram.handler.errors` counter (tagged with the `exception` class name). `MeterRegistry` is optional since 0.0.7 — module starts gracefully without Micrometer. |
 
 All three beans are `@ConditionalOnMissingBean` — replace any with a custom `@Bean`.
 
