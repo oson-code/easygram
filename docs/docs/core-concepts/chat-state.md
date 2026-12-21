@@ -21,6 +21,10 @@ public String handleRegistrationStep() {
 }
 ```
 
+List several states to accept any of them: `@BotChatState({"WAITING_NAME", "WAITING_AGE"})`.
+Blank values (`BotChatState.ANY`) and repeated values are ignored (since 0.1.0; before, a
+repeated value such as `{"A", "A"}` threw on every update).
+
 ## State Transitions
 
 ### @BotForwardChatState
@@ -34,13 +38,16 @@ public String askForAge() {
     return "Now enter your age:";
 }
 
-@BotText("\\d+")
+@BotTextPattern("^\\d+$")
 @BotChatState("WAITING_AGE")
 @BotForwardChatState("REGISTRATION_COMPLETE") // Transition when age is provided
-public String processAge(String ageText) {
+public String processAge(@BotTextValue String ageText) {
     return "Registration complete!";
 }
 ```
+
+`@BotForwardChatState(BotForwardChatState.ANY)` clears the state instead of setting one (since
+0.1.0; before, a blank value failed at startup).
 
 ### @BotClearChatState
 
@@ -54,6 +61,11 @@ public String cancelRegistration() {
 }
 ```
 
+Both annotations are applied only after the handler method returns without throwing — a handler
+that throws leaves the state unchanged. When both are present, `@BotClearChatState` wins. They
+are ignored for updates without a chat (inline queries, for example) and on
+`@BotExceptionHandler` methods.
+
 ## Example: Registration Wizard
 
 ```java
@@ -66,7 +78,7 @@ public class RegistrationBot {
         return "Welcome to registration! Please enter your name:";
     }
     
-    @BotText("^[A-Za-z ]{3,}$") // Regex: 3+ letters
+    @BotTextPattern("^[A-Za-z ]{3,}$") // Regex: 3+ letters
     @BotForwardChatState("WAITING_AGE")
     public String acceptName(@BotTextValue String name) {
         return "Thanks, " + name + "! Now enter your age:";
@@ -77,7 +89,7 @@ public class RegistrationBot {
         return "Please enter a valid name (3+ letters)";
     }
     
-    @BotText("^\\d{1,3}$") // Regex: 1-3 digits
+    @BotTextPattern("^\\d{1,3}$") // Regex: 1-3 digits
     @BotChatState("WAITING_AGE")
     @BotForwardChatState("WAITING_CONFIRMATION")
     public String acceptAge(@BotTextValue String age) {
@@ -112,13 +124,17 @@ When an update arrives:
 
 1. **Tier 1: State Handlers** — Check if handler's `@BotChatState` matches user's current state
    - If user is in `"WAITING_AGE"`, only `@BotChatState("WAITING_AGE")` handlers are checked
+   - Includes default handlers (`@BotTextDefault`, `@BotDefaultHandler`, …) that carry a state
    - Highest priority
 
 2. **Tier 2: Non-State Handlers** — Check regular handlers (no `@BotChatState`)
    - Execute if no Tier 1 match
-   - User can always use commands like `/cancel` even in any state
+   - User can always use commands like `/cancel` even in any state — unless a Tier 1 handler
+     also matches the command: a `@BotDefaultHandler` with `@BotChatState("X")` catches every
+     update in state `X`, commands included (`@BotTextDefault` does not match commands)
 
-3. **Tier 3: Default Handlers** — `@BotDefaultHandler`
+3. **Tier 3: Default Handlers** — `@BotDefaultCommand`, `@BotTextDefault`,
+   `@BotDefaultCallbackQuery`, `@BotDefaultHandler` without a state
    - Execute if no Tier 1 or Tier 2 match
 
 Example:
@@ -313,6 +329,13 @@ public class CheckoutFlow {
 
 Both `@BotChatState` and `@BotChatState(BotChatState.ANY)` are functionally identical — the constant just makes code easier to read in class-level override scenarios.
 
+:::note Changed in 0.1.0
+Before 0.1.0, `BotChatState.ANY` was compared as the literal state `""`, so a handler annotated
+with `@BotChatState(BotChatState.ANY)` never matched. It now means "no state restriction", for
+exception handlers and duplicate detection as well. The companion constant
+`BotForwardChatState.ANY` clears the state (see [@BotForwardChatState](#botforwardchatstate)).
+:::
+
 ## Re-Entry Behavior
 
 If a user re-sends `/register` while already in the `WAITING_AGE` state:
@@ -360,7 +383,7 @@ Mock the state service in tests:
 @SpringBootTest
 public class RegistrationBotTest {
     
-    @MockBean
+    @MockitoBean // Spring Boot 3.4+ replacement for the deprecated @MockBean
     private BotChatStateService chatStateService;
     
     @Autowired

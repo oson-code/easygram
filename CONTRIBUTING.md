@@ -86,25 +86,20 @@ See [e2e/README.md](e2e/README.md). CI runs the same suite on every pull request
 
 ```
 easygram/
-├── core-api/               # Public API: annotations, reply types, interfaces
-├── core/                   # Core implementation: dispatcher, filters, auto-config
-├── core-i18n/              # i18n support: LocalizedReply, LocalizedTemplate
-├── core-chatstate/         # Chat state persistence interfaces
-├── core-observability/     # Micrometer metrics and actuator endpoint
+├── core-api/               # Public API: annotations, reply types, SPI interfaces (incl. BotChatStateService)
+├── core-chatstate/         # In-memory BotChatStateService + optional Micrometer counters
+├── core/                   # Core implementation: dispatcher, filters, argument resolvers, auto-config
+├── core-i18n/              # i18n support: LocalizedReply, BotMessageSource, BotKeyboardFactory, Locale injection
+├── core-observability/     # Micrometer observation (metrics + tracing), Actuator health and info
 ├── longpolling/            # Long-polling transport
-├── webhook/                # Webhook transport
-├── messaging-api/          # Messaging abstraction (BotUpdatePublisher)
-├── messaging-producer/     # Producer type selection auto-config
-├── messaging-consumer/     # Consumer type selection auto-config
-├── messaging-kafka/        # Kafka publisher implementation
-├── messaging-kafka-consumer/  # Kafka consumer transport
-├── messaging-rabbit/       # RabbitMQ publisher implementation
-├── messaging-rabbit-consumer/ # RabbitMQ consumer transport
-├── spring-boot-starter/    # Aggregator starter (includes all transports)
-└── samples/                # Example bots
+├── webhook/                # Webhook transport (Spring MVC)
+├── messaging-api/          # BotUpdatePublisher SPI, Kafka/RabbitMQ publishers and consumer transports
+├── spring-boot-starter/    # Aggregator starter (longpolling, webhook, messaging-api, core-i18n; core-observability optional)
+├── samples/                # Example bots (separate Maven reactor; producer-bot is standalone)
+└── e2e/                    # Docker end-to-end suite with a mock Telegram Bot API
 ```
 
-**Dependency direction:** `core-api` has no framework dependencies. Everything else depends on `core-api`. `core` depends on `core-api`. Transport/messaging modules depend on `core`.
+**Dependency direction:** every module inherits `spring-boot-starter`, `telegrambots-client` and Lombok from the parent POM. `core-api` depends on no other Easygram module. `core-chatstate` depends on `core-api`; `core` depends on `core-api` and `core-chatstate`; `core-i18n` depends on `core-api`. Transport, messaging and observability modules depend on `core`.
 
 ---
 
@@ -116,6 +111,11 @@ export BOT_TOKEN="your_telegram_bot_token"
 mvn spring-boot:run
 ```
 
+Samples that need a broker or an observability stack ship a `docker-compose.yml` — run
+`docker compose up -d` in the sample directory first. The samples use the `library.version`
+set in `samples/pom.xml`; to try unreleased library changes, run `mvn install -DskipTests` at
+the root first. See [samples/README.md](samples/README.md).
+
 ---
 
 ## Code Style
@@ -124,7 +124,7 @@ mvn spring-boot:run
 - **Lombok** — use `@Slf4j`, `@RequiredArgsConstructor`, etc. Avoid `@Data` on mutable types
 - **Immutability** — reply types (`PlainReply`, `LocalizedReply`, etc.) are immutable; wither methods return new instances
 - **Builder pattern** — public API types expose a static inner `Builder` class with a `builder()` factory method and `build()` terminal method
-- **Template tokens** — use `#{0}`, `#{1}`, ... (0-based) for positional substitution in `PlainTextTemplate` and `LocalizedTemplate`
+- **Message arguments** — use `java.text.MessageFormat` placeholders `{0}`, `{1}`, ... (0-based) with `PlainReply.of(text, args...)` and `LocalizedReply.of(key, args...)`
 - **Javadoc** — all public types and methods must have Javadoc; include `@since` tag with the version it was introduced
 - **No wildcard imports** — configure your IDE to expand them
 
@@ -203,7 +203,9 @@ Use the [Conventional Commits](https://www.conventionalcommits.org/) format:
 | `docs` | Documentation only |
 | `refactor` | Code change that is neither a fix nor a feature |
 | `test` | Adding or updating tests |
-| `chore` | Build, CI, or tooling changes |
+| `build` | Build system, dependencies, release configuration |
+| `ci` | GitHub Actions workflows |
+| `chore` | Other tooling or maintenance changes |
 
 **Examples:**
 
@@ -224,12 +226,18 @@ when a GitHub release is published.
    module and both sample `library.version` properties must carry it (Maven Central versions are
    immutable — a published version can never be replaced):
    ```bash
-   mvn versions:set -DnewVersion=0.0.8 -DgenerateBackupPoms=false
-   mvn -f samples/pom.xml versions:set-property -Dproperty=library.version -DnewVersion=0.0.8 -DgenerateBackupPoms=false
-   mvn -f samples/pom.xml versions:set -DnewVersion=0.0.8 -DgenerateBackupPoms=false
-   mvn -f samples/producer-bot/pom.xml versions:set-property -Dproperty=library.version -DnewVersion=0.0.8 -DgenerateBackupPoms=false
+   V=0.1.1
+   mvn versions:set -DnewVersion=$V -DgenerateBackupPoms=false
+   mvn -f samples/pom.xml versions:set-property -Dproperty=library.version -DnewVersion=$V -DgenerateBackupPoms=false
+   mvn -f samples/pom.xml versions:set -DnewVersion=$V -DgenerateBackupPoms=false
+   mvn -f samples/producer-bot/pom.xml versions:set-property -Dproperty=library.version -DnewVersion=$V -DgenerateBackupPoms=false
+   mvn -f samples/producer-bot/pom.xml versions:set -DnewVersion=$V -DgenerateBackupPoms=false
+   mvn -f e2e/telegram-mock-server/pom.xml versions:set -DnewVersion=$V -DgenerateBackupPoms=false
    ```
-2. **Publish a GitHub release** whose tag is the version (`0.0.8` or `v0.0.8`) on that commit.
+   Also update the version in the dependency snippets of the README and the guides, and add a
+   *What's New* page and a migration guide under `docs/docs/`.
+2. **Publish a GitHub release** whose tag is the version (`0.1.1` or `v0.1.1`; earlier releases
+   use no `v`) on that commit.
 3. The workflow runs the full CI (build, tests, samples, e2e) on the tag, checks that the tag, the
    modules and the samples all carry the same non-snapshot version, then signs the artifacts and
    uploads them to the Central Portal with automatic publishing. The job finishes once Central

@@ -18,6 +18,7 @@
 - [Annotation-driven State Transitions](#annotation-driven-state-transitions)
   - [@BotForwardChatState](#botforwardchatstate)
   - [@BotClearChatState](#botclearchatstate)
+- [State-bound Keyboards](#state-bound-keyboards)
 - [Enum-based States (recommended)](#enum-based-states-recommended)
 - [Multi-step Wizard Example](#multi-step-wizard-example)
 - [Replacing the Default with a Persistent Backend](#replacing-the-default-with-a-persistent-backend)
@@ -36,12 +37,12 @@
 <dependency>
     <groupId>uz.osoncode.easygram</groupId>
     <artifactId>core-chatstate</artifactId>
-    <version>0.0.5</version>
+    <version>0.1.0</version>
 </dependency>
 ```
 
-> **Note:** `core-chatstate` is pulled in transitively by `longpolling`, `webhook`,
-> `messaging-api`, and `spring-boot-starter`. You only need this
+> **Note:** `core-chatstate` is a dependency of `core`, so it is pulled in transitively by
+> `longpolling`, `webhook`, `messaging-api`, and `spring-boot-starter`. You only need this
 > explicit dependency when building a custom transport module.
 
 ---
@@ -50,7 +51,11 @@
 
 `InMemoryBotChatStateService` is registered automatically via `@ConditionalOnMissingBean`.
 The framework's dispatcher checks `@BotChatState` metadata on each candidate handler
-method against the current state before routing an incoming update.
+method against the current state before routing an incoming update. State is keyed by
+**chat ID** (`Chat.getId()`), which equals the user ID in private chats.
+
+The in-memory default logs a `WARN` at startup: state is lost on restart and not shared between
+instances — replace it for production (see [below](#replacing-the-default-with-a-persistent-backend)).
 
 ```mermaid
 flowchart TD
@@ -74,8 +79,11 @@ public interface BotChatStateService {
     /** Returns the current state string, or null if none is set. */
     String getState(Long chatId);
 
-    /** Stores state; pass null to clear. */
+    /** Stores state; null is rejected with IllegalArgumentException — use clearState. */
     void setState(Long chatId, String state);
+
+    /** Removes the current state. */
+    void clearState(Long chatId);
 
     // --- Enum-friendly overloads (default methods) ---
 
@@ -87,7 +95,8 @@ public interface BotChatStateService {
 }
 ```
 
-Inject `BotChatStateService` directly in any `@BotController` constructor or field:
+Inject `BotChatStateService` through the `@BotController` constructor (it is **not** resolved as a
+handler method parameter):
 
 ```java
 @BotController
@@ -113,25 +122,29 @@ public class MyController {
 @BotController
 public class OrderFlow {
 
+    private final BotChatStateService states;
+
+    public OrderFlow(BotChatStateService states) {
+        this.states = states;
+    }
+
     @BotCommand("/order")
-    public String startOrder(User user, BotChatStateService states) {
-        states.setState(user.getId(), "AWAITING_PRODUCT");
+    public String startOrder(Chat chat) {
+        states.setState(chat.getId(), "AWAITING_PRODUCT");
         return "Which product would you like to order?";
     }
 
     @BotTextDefault
     @BotChatState("AWAITING_PRODUCT")
-    public String collectProduct(@BotTextValue String product, User user,
-                                 BotChatStateService states) {
-        states.setState(user.getId(), "AWAITING_QUANTITY");
+    public String collectProduct(@BotTextValue String product, Chat chat) {
+        states.setState(chat.getId(), "AWAITING_QUANTITY");
         return "How many units of \"" + product + "\"?";
     }
 
     @BotTextDefault
     @BotChatState("AWAITING_QUANTITY")
-    public String collectQuantity(@BotTextValue String qty, User user,
-                                  BotChatStateService states) {
-        states.setState(user.getId(), (String) null); // clear state
+    public String collectQuantity(@BotTextValue String qty, Chat chat) {
+        states.clearState(chat.getId());
         return "Order placed: " + qty + " unit(s). Thank you!";
     }
 }
@@ -158,8 +171,9 @@ public class RegistrationFlow {
 ### Class-level with method-level override
 
 A method can declare its own `@BotChatState` to **override** the class-level default.
-An empty array (`@BotChatState` with no values) means "match any state" — useful for
-an entry-point command that should be reachable regardless of where the user is:
+An empty array (`@BotChatState` with no values, or `@BotChatState(BotChatState.ANY)`) means
+"no state restriction" — useful for an entry-point command that should be reachable regardless of
+where the user is:
 
 ```java
 @BotController
@@ -168,8 +182,8 @@ public class ProfileWizard {
 
     @BotCommand("/profile")
     @BotChatState       // empty → override class default → accept any state
-    public String startWizard(User user, BotChatStateService states) {
-        states.setState(user.getId(), "AWAITING_NAME");
+    @BotForwardChatState("AWAITING_NAME")
+    public String startWizard() {
         return "What's your name?";
     }
 
@@ -195,7 +209,7 @@ after a successful handler return**.
 ### @BotForwardChatState
 
 ```java
-import uz.osoncode.easygram.core.chatstate.annotation.BotForwardChatState;
+import uz.osoncode.easygram.core.bind.annotation.BotForwardChatState;
 
 @BotCommand("/register")
 @BotChatState            // reachable from any state
@@ -213,12 +227,13 @@ public String collectName(@BotTextValue String name) {
 ```
 
 The state is set to the annotation value **after** the method returns without error.
-No `BotChatStateService` field is needed at all.
+No `BotChatStateService` field is needed at all. `@BotForwardChatState(BotForwardChatState.ANY)`
+(a blank value) clears the state instead.
 
 ### @BotClearChatState
 
 ```java
-import uz.osoncode.easygram.core.chatstate.annotation.BotClearChatState;
+import uz.osoncode.easygram.core.bind.annotation.BotClearChatState;
 
 @BotTextDefault
 @BotChatState("AWAITING_CITY")
@@ -232,28 +247,59 @@ public String collectCity(@BotTextValue String city) {
 ### Precedence rules
 
 - If **both** annotations are present on the same method, `@BotClearChatState` takes precedence.
-- Both annotations are **silently ignored** if no `BotChatStateService` bean is present.
+- Both annotations are **silently ignored** if no `BotChatStateService` bean is present or the
+  update has no chat.
+- The transition runs only when the handler method and the processing of its return value complete
+  without an exception — on error the state is left unchanged.
 
 ### When to keep manual service calls
 
 Annotations apply **unconditionally** after the handler returns. If the transition
 depends on runtime conditions (e.g. advance only when input is valid, stay in the same
-state on validation failure), continue using `BotChatStateService` directly:
+state on validation failure), continue using `BotChatStateService` directly
+(`states` below is the constructor-injected service):
 
 ```java
 @BotTextDefault
 @BotChatState("AWAITING_AGE")
-public String collectAge(@BotTextValue String ageText, User user,
-                         BotChatStateService states) {
+public String collectAge(@BotTextValue String ageText, Chat chat) {
     try {
         int age = Integer.parseInt(ageText.trim());
-        states.setState(user.getId(), "AWAITING_CITY");    // conditional advance
+        states.setState(chat.getId(), "AWAITING_CITY");    // conditional advance
         return "✅ Age: " + age + "\nStep 3/3 — Which city do you live in?";
     } catch (NumberFormatException e) {
         return "⚠️ Please enter a valid number.";           // state unchanged
     }
 }
 ```
+
+---
+
+## State-bound Keyboards
+
+A `@BotMarkup` method in a `@BotConfiguration` class that also carries `@BotChatState("STATE")`
+becomes the default keyboard for that state. A handler returning a `String`, `PlainReply` or
+`LocalizedReply` that sets no keyboard, markup ID, `removeMarkup()`, `@BotReplyMarkup` or
+`@BotClearMarkup` gets the keyboard of the state it leads to — the `@BotForwardChatState` value if
+present, otherwise the chat's current state (none after `@BotClearChatState`):
+
+```java
+@BotConfiguration
+public class WizardMarkups {
+
+    @BotMarkup("kb_cancel")
+    @BotChatState({"AWAITING_NAME", "AWAITING_AGE", "AWAITING_CITY"})
+    public ReplyKeyboard cancelKeyboard() {
+        return ReplyKeyboardMarkup.builder()
+                .keyboardRow(new KeyboardRow("❌ Cancel"))
+                .resizeKeyboard(true)
+                .build();
+    }
+}
+```
+
+In edit-message replies only an `InlineKeyboardMarkup` is applied, because Telegram cannot attach a
+reply keyboard to an edited message.
 
 ---
 
@@ -271,13 +317,13 @@ public enum OrderState {
 
 ```java
 // Store an enum constant
-states.setState(userId, OrderState.AWAITING_PRODUCT);
+states.setState(chatId, OrderState.AWAITING_PRODUCT);
 
 // Retrieve and parse back
-OrderState current = states.getStateAs(userId, OrderState.class);
+OrderState current = states.getStateAs(chatId, OrderState.class);
 
 // Clear state
-states.setState(userId, (String) null);
+states.clearState(chatId);
 ```
 
 Use the enum's `.name()` string in `@BotChatState`:
@@ -317,6 +363,12 @@ public enum RegistrationState {
 @BotChatState({"AWAITING_NAME", "AWAITING_AGE", "AWAITING_CITY"})
 public class RegistrationFlowController {
 
+    private final BotChatStateService states;
+
+    public RegistrationFlowController(BotChatStateService states) {
+        this.states = states;
+    }
+
     @BotCommand("/register")
     @BotChatState            // override class guard — reachable from any state
     @BotForwardChatState("AWAITING_NAME")
@@ -334,11 +386,10 @@ public class RegistrationFlowController {
     // Conditional transition — must use BotChatStateService directly
     @BotTextDefault
     @BotChatState("AWAITING_AGE")
-    public String collectAge(@BotTextValue String ageText, User user,
-                             BotChatStateService states) {
+    public String collectAge(@BotTextValue String ageText, Chat chat) {
         try {
             int age = Integer.parseInt(ageText.trim());
-            states.setState(user.getId(), RegistrationState.AWAITING_CITY);
+            states.setState(chat.getId(), RegistrationState.AWAITING_CITY);
             return "✅ Age: " + age + "\nStep 3/3 — Which city do you live in?";
         } catch (NumberFormatException e) {
             return "⚠️ Please enter a number.";
@@ -364,16 +415,16 @@ public class GlobalCommandController {
 
     @BotCommand("/cancel")
     @BotClearChatState
-    public String cancel(User user) {
-        String state = chatState.getState(user.getId());
+    public String cancel(Chat chat) {
+        String state = chatState.getState(chat.getId());
         return state == null
                ? "No active wizard."
                : "❌ Wizard cancelled. Use /register to start over.";
     }
 
     @BotCommand("/status")
-    public String status(User user) {
-        RegistrationState s = chatState.getStateAs(user.getId(), RegistrationState.class);
+    public String status(Chat chat) {
+        RegistrationState s = chatState.getStateAs(chat.getId(), RegistrationState.class);
         return s == null ? "No active wizard." : "Current step: " + s;
     }
 }
@@ -405,12 +456,15 @@ public BotChatStateService redisChatStateService(StringRedisTemplate redis) {
 
         @Override
         public void setState(Long chatId, String state) {
-            String key = KEY_PREFIX + chatId;
             if (state == null) {
-                redis.delete(key);
-            } else {
-                redis.opsForValue().set(key, state);
+                throw new IllegalArgumentException("use clearState(chatId)");
             }
+            redis.opsForValue().set(KEY_PREFIX + chatId, state);
+        }
+
+        @Override
+        public void clearState(Long chatId) {
+            redis.delete(KEY_PREFIX + chatId);
         }
     };
 }
@@ -432,22 +486,27 @@ public BotChatStateService jdbcChatStateService(JdbcTemplate jdbc) {
 
         @Override
         public String getState(Long chatId) {
-            return jdbc.queryForObject(
+            // queryForList: no row → empty list (queryForObject would throw)
+            return jdbc.queryForList(
                 "SELECT state FROM bot_chat_state WHERE chat_id = ?",
-                String.class, chatId);
+                String.class, chatId).stream().findFirst().orElse(null);
         }
 
         @Override
         public void setState(Long chatId, String state) {
             if (state == null) {
-                jdbc.update("DELETE FROM bot_chat_state WHERE chat_id = ?", chatId);
-            } else {
-                jdbc.update("""
-                    INSERT INTO bot_chat_state (chat_id, state)
-                    VALUES (?, ?)
-                    ON CONFLICT (chat_id) DO UPDATE SET state = EXCLUDED.state
-                    """, chatId, state);
+                throw new IllegalArgumentException("use clearState(chatId)");
             }
+            jdbc.update("""
+                INSERT INTO bot_chat_state (chat_id, state)
+                VALUES (?, ?)
+                ON CONFLICT (chat_id) DO UPDATE SET state = EXCLUDED.state
+                """, chatId, state);
+        }
+
+        @Override
+        public void clearState(Long chatId) {
+            jdbc.update("DELETE FROM bot_chat_state WHERE chat_id = ?", chatId);
         }
     };
 }
@@ -470,7 +529,7 @@ unaffected.
 | `easygram.chatstate.get` | `result=hit` | State look-ups that returned a non-null value |
 | `easygram.chatstate.get` | `result=miss` | State look-ups where no state was stored |
 | `easygram.chatstate.set` | — | State writes (`setState(chatId, value)`) |
-| `easygram.chatstate.clear` | — | State removals (`setState(chatId, null)`) |
+| `easygram.chatstate.clear` | — | State removals (`clearState(chatId)`) |
 
 Enable the Prometheus endpoint to scrape these counters:
 

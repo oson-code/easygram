@@ -9,7 +9,11 @@ keywords: [PlainReply, LocalizedReply, telegram bot return type java, AnswerCall
 
 Handler methods can return different types. Easygram handles each using a strategy chain of
 `BotReturnTypeHandler` implementations — the first handler whose `supportsReturnType()` matches
-the method's declared return type wins.
+the method's declared return type wins. When the returned value is a `MarkupAware` reply
+(`PlainReply`, `LocalizedReply`), the handler is chosen by the value's runtime type instead.
+
+Replies are not sent while the handler runs: the resulting Bot API methods are queued on the
+`BotResponse` and sent by `BotApiMethodsSenderFilter` once the handler chain has finished.
 
 ## Supported Return Types
 
@@ -18,8 +22,8 @@ the method's declared return type wins.
 | `void` | `core` | No response sent |
 | `String` | `core` | `SendMessage` to the current chat |
 | `PlainReply` | `core` | `SendMessage` (or `EditMessageText` when `editMessage=true`) with optional keyboard and delivery options |
-| `BotApiMethod<?>` | `core` | Executed directly via `TelegramClient` |
-| `Collection<BotApiMethod<?>>` | `core` | All executed in insertion order |
+| `BotApiMethod<?>` | `core` | Queued and executed via `TelegramClient` |
+| `Collection<BotApiMethod<?>>` | `core` | All executed in insertion order (any `Collection` subtype; `List<? extends BotApiMethod<?>>` is accepted since 0.1.0) |
 | `Collection<Object>` | `core` | Per-element dispatch via `supportsElement()` |
 | `LocalizedReply` | `core-i18n` | `MessageSource` key lookup with `Locale` (or `EditMessageText` when `editMessage=true`) |
 
@@ -147,6 +151,9 @@ public PlainReply start() {
 }
 ```
 
+Builder setters can be called in any order: since 0.1.0 `markupId()` keeps `markupParams` and
+`keyboard` set earlier on the same builder (before, it discarded them).
+
 See the [MarkupAware section](#markupaware) for all keyboard attachment options.
 
 ### MessageFormat Args {#plain-reply-args}
@@ -189,18 +196,24 @@ public PlainReply onConfirm() {
 
 // Wither style
 @BotCallbackQuery("cancel")
-public PlainReply onCancel(PlainReply reply) {
+public PlainReply onCancel() {
     return PlainReply.of("Cancelled.").withEditMessage();
 }
 ```
 
 When `editMessage=true` and the request has a callback query, the framework emits:
-1. `EditMessageText` — updates the message text.
-2. `EditMessageReplyMarkup` — updates the inline keyboard (omitted if no keyboard is set and `removeMarkup` is false).
+1. `EditMessageText` — updates the message text (with the reply's parse mode and link preview
+   options).
+2. `EditMessageReplyMarkup` — updates the inline keyboard (omitted if no keyboard is set and `removeMarkup` is false; `removeMarkup` sends an empty inline keyboard).
+
+The edit targets the chat and message the button belongs to. A button on an inline-mode message
+carries no message, so since 0.1.0 the edit uses the callback's `inline_message_id` instead
+(before, it failed with a `NullPointerException`). When the update is not a callback query,
+there is nothing to edit and a new message is sent.
 
 :::caution Inline keyboards only
 Telegram's `EditMessageReplyMarkup` API only accepts `InlineKeyboardMarkup`. If you attach a
-`ReplyKeyboardMarkup` in edit context it is silently ignored.
+`ReplyKeyboardMarkup` in edit context it is skipped and a warning is logged.
 :::
 
 ### sendMessage Delivery Options {#delivery-options}
@@ -249,31 +262,36 @@ return PlainReply.builder()
 ## `BotApiMethod<?>`
 
 Return any Telegram Bot API method directly. It is executed synchronously by the framework and
-its result (if any) is discarded. Covers the full API surface: media, editing, callbacks, etc.
+its result (if any) is discarded. Covers sending, editing, callbacks and the rest of the API
+built on `BotApiMethod`.
 
-### Send a photo
+### Send a location
 
 ```java
-@BotCommand("/photo")
-public BotApiMethod<?> photo(Chat chat) {
-    return SendPhoto.builder()
+@BotCommand("/office")
+public BotApiMethod<?> office(Chat chat) {
+    return SendLocation.builder()
         .chatId(chat.getId())
-        .photo(new InputFile(new File("photo.jpg")))
-        .caption("Here's a photo!")
+        .latitude(41.311)
+        .longitude(69.279)
         .build();
 }
 ```
 
-### Send a document
+### Send a photo or document
+
+Media uploads (`SendPhoto`, `SendDocument`, `SendVideo`, `SendAudio`, …) extend
+`PartialBotApiMethod`, not `BotApiMethod`, so they cannot be returned from a handler — not even
+inside a collection. Inject `TelegramClient` and execute them directly:
 
 ```java
-@BotCommand("/report")
-public BotApiMethod<?> report(Chat chat) {
-    return SendDocument.builder()
+@BotCommand("/photo")
+public void photo(Chat chat, TelegramClient client) throws TelegramApiException {
+    client.execute(SendPhoto.builder()
         .chatId(chat.getId())
-        .document(new InputFile(new File("report.pdf")))
-        .caption("Your monthly report")
-        .build();
+        .photo(new InputFile(new File("photo.jpg")))
+        .caption("Here's a photo!")
+        .build());
 }
 ```
 
@@ -284,7 +302,7 @@ public BotApiMethod<?> report(Chat chat) {
 public BotApiMethod<?> refresh(Update update) {
     var query = update.getCallbackQuery();
     return EditMessageText.builder()
-        .chatId(query.getFrom().getId())
+        .chatId(query.getMessage().getChatId())
         .messageId(query.getMessage().getMessageId())
         .text("Updated content")
         .build();
@@ -298,7 +316,7 @@ public BotApiMethod<?> refresh(Update update) {
 public BotApiMethod<?> close(Update update) {
     var query = update.getCallbackQuery();
     return DeleteMessage.builder()
-        .chatId(query.getFrom().getId())
+        .chatId(query.getMessage().getChatId())
         .messageId(query.getMessage().getMessageId())
         .build();
 }
@@ -329,10 +347,10 @@ public Collection<BotApiMethod<?>> broadcast(Chat chat) {
     return List.of(
         SendMessage.builder().chatId(chat.getId()).text("Part 1").build(),
         SendMessage.builder().chatId(chat.getId()).text("Part 2").build(),
-        SendPhoto.builder()
+        SendLocation.builder()
             .chatId(chat.getId())
-            .photo(new InputFile("file_id_here"))
-            .caption("Final image")
+            .latitude(41.311)
+            .longitude(69.279)
             .build()
     );
 }
@@ -344,7 +362,8 @@ public Collection<BotApiMethod<?>> broadcast(Chat chat) {
 
 A mixed-type collection where **each element is dispatched independently** to the first
 `BotReturnTypeHandler` whose `supportsElement(element)` returns `true`. Elements are processed
-in insertion order; elements with no matching handler are silently skipped.
+in insertion order; `null` elements are skipped, and elements with no matching handler (such as
+a `SendPhoto`, which is not a `BotApiMethod`) are dropped with a warning in the log.
 
 This lets you combine strings, API methods, and rich reply objects in a single return:
 
@@ -352,9 +371,10 @@ This lets you combine strings, API methods, and rich reply objects in a single r
 @BotCommand("/profile")
 public Collection<Object> profile(User user, Chat chat) {
     return List.of(
-        SendPhoto.builder()                              // → BotApiMethod handler
+        SendLocation.builder()                           // → BotApiMethod handler
             .chatId(chat.getId())
-            .photo(new InputFile("avatar_file_id"))
+            .latitude(41.311)
+            .longitude(69.279)
             .build(),
         "Name: " + user.getFirstName(),                  // → String handler → SendMessage
         PlainReply.of("What would you like to do?")      // → PlainReply handler
@@ -458,7 +478,9 @@ return LocalizedReply.builder()
 `PlainReply` and `LocalizedReply` both implement `MarkupAware`. They are **immutable** —
 every method returns a new instance with the change applied.
 
-Five methods are available:
+The following methods are available on both types (`withEditMessage()` is declared on the two
+classes, the others on `MarkupAware`). `withMarkup(...)`, `withKeyboard(...)` and
+`removeMarkup()` replace one another — the last call wins:
 
 ### `.withMarkup(String id)`
 
@@ -489,7 +511,7 @@ Attach a `ReplyKeyboard` (or `InlineKeyboardMarkup`) you built directly, bypassi
 
 ```java
 InlineKeyboardMarkup kb = InlineKeyboardMarkup.builder()
-    .keyboardRow(List.of(
+    .keyboardRow(new InlineKeyboardRow(
         InlineKeyboardButton.builder().text("Yes").callbackData("yes").build(),
         InlineKeyboardButton.builder().text("No").callbackData("no").build()
     ))
@@ -593,30 +615,37 @@ public LocalizedReply onDelete() {
 }
 ```
 
-`PlainTextTemplate` and `LocalizedTemplate` work identically — the **resolved template
-string** (after token substitution and bundle lookups) is used as the popup text:
+With positional arguments the **formatted** text (after `MessageFormat` substitution) is used as
+the popup text. (`PlainTextTemplate` and `LocalizedTemplate`, which earlier docs showed here, were
+removed in 0.0.6 — use `PlainReply` args and `LocalizedReply` keys instead; see the
+[0.0.5 → 0.0.6 migration guide](../migration/0.0.5-to-0.0.6.md).)
 
 ```java
 @BotCallbackQuery("next")
-public PlainTextTemplate nextStep(User user) {
-    return PlainTextTemplate.of("Step #{0} done, #{1}!", step, user.getFirstName())
+public PlainReply nextStep(User user) {
+    return PlainReply.of("Step {0} done, {1}!", step, user.getFirstName())
             .asAnswerCallbackQuery();
-}
-
-@BotCallbackQuery("confirm")
-public LocalizedTemplate confirmLocalized() {
-    return LocalizedTemplate.of("${action.confirmed}")
-            .asAnswerCallbackQuery()
-            .withCallbackAlert();
 }
 ```
 
 | Method | Effect |
 |---|---|
 | `.asAnswerCallbackQuery()` | Activates `AnswerCallbackQuery` — toast popup with reply text |
-| `.withCallbackAlert()` | Sets `showAlert=true` — alert dialog instead of toast |
-| `.withCallbackUrl(String)` | Sets the URL to open (deep link or game URL) |
-| `.withCallbackCacheTime(int)` | Sets the client-side cache duration in seconds |
+| `.withCallbackAlert()` | Sets `showAlert=true` — alert dialog instead of toast (also activates the answer) |
+| `.withCallbackUrl(String)` | Sets the URL to open (deep link or game URL) (also activates the answer) |
+| `.withCallbackCacheTime(int)` | Sets the client-side cache duration in seconds (also activates the answer) |
+
+What is sent depends on the update:
+
+- **Callback query, no alert** — the message is sent (or edited with `editMessage`) **and** the
+  callback is answered with the reply text as a toast.
+- **Callback query with `withCallbackAlert()`** — only the alert is shown; no message is sent or
+  edited.
+- **Any other update** — the callback options are ignored and the message is sent. Since 0.1.0
+  this also holds with `withCallbackAlert()` (before, the message was suppressed).
+- **Callback query without a chat** (a button on an inline-mode message) — a new message cannot be
+  sent, so it is skipped with a warning (use `editMessage` to edit the inline message instead);
+  since 0.1.0 the callback is still answered (before, the failure also skipped the answer).
 
 ---
 
@@ -625,9 +654,15 @@ public LocalizedTemplate confirmLocalized() {
 When multiple markup sources are present, the following priority order applies (highest first):
 
 1. **`@BotClearMarkup` on the method** — always sends `ReplyKeyboardRemove`, overrides everything.
-2. **`.withKeyboard(keyboard)` / `getKeyboard() != null`** — the directly-provided `ReplyKeyboard` is used.
-3. **`.withMarkup(id)` / `.withMarkup(id, params)` / `getMarkupId() != null`** — registry lookup with optional params.
-4. **`@BotReplyMarkup("id")` on the method** — fallback; only applied if the return value carries no keyboard or markup ID.
+2. **`.removeMarkup()` on the return value** — since 0.1.0 an explicit removal also overrides
+   `@BotReplyMarkup` and the state-bound keyboard (before, those fallbacks replaced it).
+3. **`.withKeyboard(keyboard)` / `getKeyboard() != null`** — the directly-provided `ReplyKeyboard` is used.
+4. **`.withMarkup(id)` / `.withMarkup(id, params)` / `getMarkupId() != null`** — registry lookup with optional params.
+5. **`@BotReplyMarkup("id")` on the method** — fallback; only applied if the return value carries no keyboard or markup ID.
+6. **State-bound keyboard** — the keyboard registered with `@BotMarkup` + `@BotChatState` for the
+   state the chat is in, or is forwarded to by `@BotForwardChatState`; applied only when nothing
+   above applies. In edit-message context a non-inline state keyboard is skipped. See the
+   [Markup System](../advanced/markup-system.md).
 
 ```java
 // @BotClearMarkup wins — keyboard is removed even if PlainReply carries .withMarkup(...)

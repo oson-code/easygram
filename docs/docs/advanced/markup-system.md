@@ -20,7 +20,7 @@ The markup system is built from five cooperating pieces:
 | `@BotConfiguration` | Marks a class as a keyboard factory (component stereotype) |
 | `@BotMarkup("id")` | Registers a method's return value as a named keyboard |
 | `BotMarkupRegistry` | Stores and resolves named keyboards at runtime |
-| `MarkupAware` | Interface implemented by `PlainReply`, `PlainTextTemplate`, `LocalizedReply`, and `LocalizedTemplate` — lets return values carry markup intent |
+| `MarkupAware` | Interface implemented by `PlainReply` and `LocalizedReply` — lets return values carry markup intent |
 | `BotMarkupContext` | Typed parameter bag passed from a handler to a keyboard factory at resolution time |
 
 Keyboards can be **statically declared** (the factory method has no dynamic inputs) or **dynamically built** at resolution time using `BotMarkupContext` or `BotRequest`.
@@ -51,14 +51,14 @@ public class MyKeyboards {
 
 ### Supported factory method signatures
 
-The argument resolver infrastructure used for handler methods is also applied to `@BotMarkup` factory methods. Any combination of the following parameter types is supported:
+The argument resolver infrastructure used for handler methods is also applied to `@BotMarkup` factory methods, so any parameter type a registered `BotArgumentResolver` supports can be declared (including `Optional<T>`). The most useful ones:
 
 | Parameter type | Resolved from |
 |---|---|
-| *(none)* | Static — evaluated once or on demand |
+| *(none)* | Static — no inputs (the method is still invoked on every resolution) |
 | `BotRequest` | The live request being processed |
 | `BotMarkupContext` | Parameters passed by the calling handler (see 5) |
-| `Locale` | Current user locale *(requires `core-i18n`)* |
+| `Locale` | Current user locale *(requires `core-i18n` with `easygram.i18n.enabled: true`)* |
 
 ```java
 // Static — no parameters
@@ -106,7 +106,7 @@ public String onStart() {
 
 ### 2b. `.withMarkup("id")` — on `MarkupAware` return types
 
-`PlainReply`, `PlainTextTemplate`, `LocalizedReply`, and `LocalizedTemplate` all implement `MarkupAware`. Call `.withMarkup("id")` to attach a registered keyboard by ID. The return types are **immutable** — each fluent method returns a new instance.
+`PlainReply` and `LocalizedReply` both implement `MarkupAware`. Call `.withMarkup("id")` to attach a registered keyboard by ID. The return types are **immutable** — each fluent method returns a new instance.
 
 ```java
 @BotCommand("/menu")
@@ -142,7 +142,7 @@ public PlainReply quickChoice() {
 
 ### 2d. `.removeMarkup()` — send `ReplyKeyboardRemove`
 
-Explicitly remove any existing reply keyboard from the client.
+Explicitly remove any existing reply keyboard from the client. Since 0.1.0 `.removeMarkup()` also overrides the fallbacks — a `@BotReplyMarkup` on the method and the state-bound keyboard are not applied when the return value removes markup. In edit-message context it clears the inline keyboard instead (an empty `InlineKeyboardMarkup` via `EditMessageReplyMarkup`).
 
 ```java
 @BotCommand("/cancel")
@@ -180,6 +180,7 @@ A `@BotMarkup` method can be annotated with `@BotChatState` to declare it as the
 | Annotation on the handler | Effective state used for lookup |
 |---|---|
 | `@BotForwardChatState("X")` | `"X"` (the state the chat will enter after this handler) |
+| `@BotForwardChatState(BotForwardChatState.ANY)` | No auto-keyboard — forwarding to `ANY` clears the state (since 0.1.0) |
 | `@BotClearChatState` | No auto-keyboard (state will be cleared) |
 | neither | Current state from `BotChatStateService` (the state the chat is in now) |
 
@@ -259,8 +260,9 @@ public class RegistrationController {
     @BotChatState("AWAITING_CITY")
     @BotClearChatState
     @BotClearMarkup // explicitly clears keyboard — state-bound lookup is skipped
-    public LocalizedTemplate collectCity(@BotTextValue String city) {
-        return LocalizedTemplate.of("${register.complete}", "(saved)", "(saved)", city);
+    public LocalizedReply collectCity(@BotTextValue String city) {
+        // register.complete=... Name: {0} ... Phone: {1} ... City: {2}
+        return LocalizedReply.of("register.complete", "(saved)", "(saved)", city);
     }
 }
 ```
@@ -328,13 +330,16 @@ When multiple markup directives are in play, they are evaluated in this order (h
 | Priority | Source | Behaviour |
 |---|---|---|
 | **1** | `@BotClearMarkup` annotation | Always sends `ReplyKeyboardRemove`. Overrides everything. |
-| **2** | `getKeyboard() != null` on `MarkupAware` | Uses the keyboard object directly; no registry lookup. |
-| **3** | `getMarkupId() != null` on `MarkupAware` | Registry lookup, optionally with `BotMarkupContext` params. |
-| **4** | `@BotReplyMarkup` annotation | Fallback; only applied when neither keyboard nor markupId is set on the return value. |
-| **5** | State-bound keyboard (`@BotChatState` on `@BotMarkup`) | Lowest-priority fallback; resolved from `BotMarkupRegistry` using the handler's effective next state. |
+| **2** | `.removeMarkup()` on `MarkupAware` | Sends `ReplyKeyboardRemove`; the fallbacks below (4, 5) are skipped (since 0.1.0). |
+| **3** | `getKeyboard() != null` on `MarkupAware` | Uses the keyboard object directly; no registry lookup. |
+| **4** | `getMarkupId() != null` on `MarkupAware` | Registry lookup, optionally with `BotMarkupContext` params. |
+| **5** | `@BotReplyMarkup` annotation | Fallback; only applied when neither keyboard nor markupId is set on the return value. |
+| **6** | State-bound keyboard (`@BotChatState` on `@BotMarkup`) | Lowest-priority fallback; resolved from `BotMarkupRegistry` using the handler's effective next state. |
 
 :::note String returns
-If a handler returns `String` (not `MarkupAware`), `@BotReplyMarkup` is the only declarative option and is always applied.
+If a handler returns `String` (not `MarkupAware`), `@BotReplyMarkup` is the only declarative option and is always applied (unless `@BotClearMarkup` is present); without it, the state-bound keyboard is used. Markup directives apply only to `String` and `MarkupAware` return values — a returned `BotApiMethod` or collection is sent as-is.
+
+A blank `@BotReplyMarkup("")` fails at startup with a `BeanCreationException`.
 :::
 
 ---
@@ -379,6 +384,16 @@ public class ItemKeyboards {
 }
 ```
 
+With the builder, the order of `markupId(...)` and `markupParams(...)` does not matter: since 0.1.0 `PlainReply.Builder.markupId()` (and `LocalizedReply.Builder.markupId()`) keeps the params and keyboard set earlier on the builder.
+
+```java
+return PlainReply.builder()
+    .text("Your items:")
+    .markupParams(Map.of("items", items, "userId", user.getId()))
+    .markupId("item_list")
+    .build();
+```
+
 ### `BotMarkupContext` API
 
 ```java
@@ -388,6 +403,7 @@ ctx.getOrDefault("key", "fallback") // returns fallback when key absent
 ctx.has("key") // existence check → boolean
 ctx.asMap() // read-only view of full parameter map
 BotMarkupContext.empty() // empty context (no params)
+BotMarkupContext.of(map) // context wrapping a parameter map
 ```
 
 :::tip
@@ -398,7 +414,7 @@ BotMarkupContext.empty() // empty context (no params)
 
 ## 6. Locale-aware Keyboards with `core-i18n` — `BotKeyboardFactory`
 
-When the `core-i18n` module is on the classpath, `BotKeyboardFactory` is available for building keyboards whose button labels are resolved from a Spring `MessageSource`. Inject it into any `@BotConfiguration` class.
+When the `core-i18n` module is on the classpath and i18n is enabled (`easygram.i18n.enabled: true`, see [i18n Setup](./i18n-setup.md)), `BotKeyboardFactory` is available for building keyboards whose button labels are resolved from a Spring `MessageSource`. Inject it into any `@BotConfiguration` class.
 
 ```java
 @BotConfiguration
@@ -417,14 +433,13 @@ public class LocalizedMenus {
             .build();
     }
 
-    // Inline keyboard — pairs of (textKey, callbackData)
+    // Inline keyboard — each key is both the label key and the callback data
     @BotMarkup("inline_actions")
     public InlineKeyboardMarkup inlineActions(BotRequest request) {
         return keyboardFactory.inline(request)
-            .row(
-                "btn.yes", "action:yes",
-                "btn.no", "action:no"
-            )
+            .row("btn.yes", "btn.no")
+            // custom callback data: build the button explicitly
+            .row(keyboardFactory.inlineButton("btn.cancel", "action:cancel", request))
             .build();
     }
 }
@@ -436,7 +451,7 @@ public class LocalizedMenus {
 
 ## 7. Inline Keyboard — Full Handler + Factory Pattern
 
-The following example shows a complete round-trip: a callback query handler returns an edited message and attaches an inline keyboard via `@BotReplyMarkup`.
+The following example shows a complete round-trip: a callback query handler edits the message and attaches an inline keyboard via `@BotReplyMarkup`.
 
 ```java
 @BotController
@@ -445,12 +460,9 @@ public class EditController {
 
     @BotCallbackQuery("edit:")
     @BotReplyMarkup("edit_options")
-    public BotApiMethod<?> onEdit(CallbackQuery query) {
-        return EditMessageText.builder()
-            .chatId(query.getMessage().getChatId())
-            .messageId(query.getMessage().getMessageId())
-            .text("What do you want to edit?")
-            .build();
+    public PlainReply onEdit() {
+        // edit context: EditMessageText + EditMessageReplyMarkup (inline keyboards only)
+        return PlainReply.of("What do you want to edit?").withEditMessage();
     }
 }
 
@@ -476,7 +488,7 @@ public class EditKeyboards {
 ```
 
 :::note
-`@BotReplyMarkup` on a method returning `BotApiMethod<?>` is handled differently to `String` or `MarkupAware` types. The framework sets the `replyMarkup` field on the outgoing method object before it is sent, so no manual wiring is required.
+`@BotReplyMarkup` is applied only to `String` and `MarkupAware` return values. On a method returning `BotApiMethod<?>` it has no effect — set `replyMarkup` on the method object yourself (for example with `markupRegistry.resolve("edit_options", request)`).
 :::
 
 ---
@@ -497,8 +509,13 @@ public class MarkupConfig {
 ```
 
 Your custom registry must implement `BotMarkupRegistry`, which requires at minimum:
-- `register(String id, ...)` — called by `BotMarkupLoader` at startup for each `@BotMarkup` method
-- `resolve(String id, BotMarkupContext ctx)` — called at dispatch time to produce a `ReplyKeyboard`
+- `register(String id, Function<BotRequest, ReplyKeyboard> factory)` — called by `BotMarkupLoader` at startup for each `@BotMarkup` method
+- `resolve(String id, BotRequest request)` — called at dispatch time to produce a `ReplyKeyboard` (`null` when the ID is unknown); the handler's `BotMarkupContext` params travel as a request attribute
+- `contains(String id)`
+
+Optional methods with defaults: `resolveOptional(String id, BotRequest request)` (since 0.0.7), and `registerForState(String state, Function<BotRequest, ReplyKeyboard> factory)` / `resolveByState(String state, BotRequest request)` — their defaults are no-ops, so **override both to keep state-bound keyboards working** in a custom registry.
+
+To change how `@BotMarkup` methods are invoked (rather than where factories are stored), replace the `BotMarkupFactory` bean (`Function<BotRequest, ReplyKeyboard> create(Object bean, Method method)`); the default `DefaultBotMarkupFactory` resolves parameters with `BotArgumentResolverFactory`.
 
 ---
 
@@ -519,5 +536,5 @@ Your custom registry must implement `BotMarkupRegistry`, which requires at minim
 ### Markup precedence at a glance
 
 ```
-@BotClearMarkup > .withKeyboard(kb) > .withMarkup("id") > @BotReplyMarkup > state-bound keyboard
+@BotClearMarkup > .removeMarkup() > .withKeyboard(kb) > .withMarkup("id") > @BotReplyMarkup > state-bound keyboard
 ```

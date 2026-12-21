@@ -9,6 +9,8 @@ keywords: [telegram bot rabbitmq consumer, easygram rabbitmq transport, spring b
 
 The RabbitMQ consumer transport lets your bot receive Telegram updates from a RabbitMQ queue instead of polling Telegram directly. A separate **producer bot** publishes updates to the exchange; this bot only processes them.
 
+**Full source:** [`samples/rabbit-consumer-bot`](https://github.com/oson-code/easygram/tree/main/samples/rabbit-consumer-bot) — run it together with [`samples/longpolling-as-producer`](https://github.com/oson-code/easygram/tree/main/samples/longpolling-as-producer), which publishes to RabbitMQ.
+
 ## Architecture
 
 ```
@@ -77,7 +79,10 @@ spring:
 
 :::info Consumer transport
 When `easygram.update.transport=RABBIT_CONSUMER`, the bot receives updates from RabbitMQ — not from
-Telegram directly. Long-polling and webhook transports are not started.
+Telegram directly. Long-polling and webhook transports are not started. The bot still calls
+`getMe` at startup and sends its replies straight to the Telegram Bot API, so it needs the same
+token as the producer. If `spring-boot-starter-amqp` is missing, startup fails because no consumer
+bot bean can be created.
 :::
 
 ## Configuration Reference
@@ -101,7 +106,7 @@ Telegram directly. Long-polling and webhook transports are not started.
 
 | Property | Required | Description |
 |---|---|---|
-| `spring.rabbitmq.host` | **Yes** | RabbitMQ server hostname |
+| `spring.rabbitmq.host` | No | RabbitMQ server hostname (default: `localhost`) |
 | `spring.rabbitmq.port` | No | Port (default: 5672) |
 | `spring.rabbitmq.username` | No | Username (default: `guest`) |
 | `spring.rabbitmq.password` | No | Password (default: `guest`) |
@@ -198,25 +203,39 @@ ERROR [botRabbitListenerContainer-1] — [messageId=263056385] Failed to process
 
 ### Dead-Letter Exchange (DLX) for failed-message routing
 
-To keep failed messages instead of dropping them, declare the update queue with a DLX before
-the consumer starts:
+To keep failed messages instead of dropping them, the update queue needs the
+`x-dead-letter-exchange` argument. With `create-if-absent: true` (the default) both the consumer
+and a RabbitMQ producer bot declare the queue on startup **without** arguments, and RabbitMQ
+refuses to redeclare an existing queue with different arguments (`PRECONDITION_FAILED`). Pick one
+of two setups:
 
-```yaml
-easygram:
-  messaging:
-    rabbit:
-      exchange: easygram-exchange
-      queue: easygram-updates       # set x-dead-letter-exchange on this queue in broker config
-      routing-key: easygram.updates
-      create-if-absent: true
+**Replace the queue declaration.** Declare a `Queue` bean named `rabbitConsumerQueue` — the
+auto-configured one backs off, and the binding uses yours. On a RabbitMQ producer bot, override
+`rabbitPublisherQueue` the same way, or set `create-if-absent: false` there:
+
+```java
+@Bean
+public Queue rabbitConsumerQueue(EasygramRabbitProperties props) {
+    return QueueBuilder.durable(props.queue())
+            .deadLetterExchange("easygram-dlx")
+            .deadLetterRoutingKey("failed")
+            .build();
+}
 ```
 
-Configure the DLX on the broker:
+**Or declare everything on the broker** and set `create-if-absent: false` on every bot that uses
+the queue. The exchange and the binding are then not created for you either:
+
 ```bash
 # Using rabbitmqadmin or management UI:
-rabbitmqadmin declare queue name=easygram-updates \
+rabbitmqadmin declare exchange name=easygram-exchange type=topic durable=true
+rabbitmqadmin declare queue name=easygram-updates durable=true \
   arguments='{"x-dead-letter-exchange":"easygram-dlx","x-dead-letter-routing-key":"failed"}'
+rabbitmqadmin declare binding source=easygram-exchange destination=easygram-updates \
+  routing_key=easygram.updates
 ```
+
+In both cases the dead-letter exchange (`easygram-dlx` here) and a queue bound to it must exist.
 
 :::info Why reject-without-requeue
 Automatic requeue would retry a broken message thousands of times per second. Rejecting without

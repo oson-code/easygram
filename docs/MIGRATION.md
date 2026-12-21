@@ -1,5 +1,43 @@
 # Easygram — Migration Guide
 
+## 0.0.7 → 0.1.0
+
+### BREAKING: invocation filters run in `getOrder()` order
+
+`BotHandlerInvocationFilter` beans used to run in bean registration order. They are now sorted by
+`getOrder()`, and the `BotHandlerInvocationFilterOrder` constants changed:
+
+| Constant | 0.0.7 | 0.1.0 |
+|---|---|---|
+| `METHOD_INVOCATION` | `Integer.MIN_VALUE` | `0` |
+| `MARKUP_APPLICATION` | `Integer.MIN_VALUE + 1` | `100` |
+| `RETURN_TYPE_DISPATCH` | `Integer.MIN_VALUE + 2` | `200` |
+| `CHAT_STATE_UPDATE` | `Integer.MIN_VALUE + 3` | `300` |
+
+**Affected if**: a custom invocation filter returns a hard-coded order, or relied on running first
+because it was registered first.
+
+**Migration**: filters that use the constants keep their position. Re-check hard-coded orders: a
+negative order runs before the handler method, the default `Integer.MAX_VALUE` after every stage.
+
+### Behaviour fixes that can change what a bot does
+
+- `@BotCommand()`, `@BotText()` and `@BotCallbackQuery()` with an empty value now work as
+  catch-alls (they never matched before) and lose to specific mappings.
+- An `@BotExceptionHandler` in a `@BotController` handles only that controller's exceptions and
+  wins over `@BotControllerAdvice`; move global handlers into an advice class. Exceptions are
+  routed once (not once per filter) and matched on their cause chain.
+- Telegram `429 Too Many Requests` is rethrown like 5xx instead of being suppressed.
+- The RabbitMQ consumer rejects failed messages without requeue instead of ACKing them, so they
+  reach a configured Dead-Letter Exchange.
+- `BotChatState.ANY` means "any state"; `@BotForwardChatState(ANY)` clears the state.
+- `/start@OtherBot` no longer triggers this bot's handlers.
+- Handlers are registered before update sources start, and long polling starts from the context
+  lifecycle; a duplicate mapping fails the context refresh itself.
+
+**Migration**: bump every Easygram artifact to `0.1.0`. See
+[`docs/docs/migration/0.0.7-to-0.1.0.md`](docs/migration/0.0.7-to-0.1.0.md) for details.
+
 ## 0.0.6 → 0.0.7
 
 ### BREAKING: `core-observability` no longer pulled transitively by `spring-boot-starter`
@@ -188,7 +226,7 @@ All three are `@ConditionalOnMissingBean` — declare only the ones you need.
 Topic and exchange properties are now fully optional (defaults: `easygram-updates`,
 `easygram-exchange`).
 
-**Full details:** [Migrating from 0.0.5 to 0.0.6](../docs/migration/0.0.5-to-0.0.6)
+**Full details:** [Migrating from 0.0.5 to 0.0.6](docs/migration/0.0.5-to-0.0.6.md)
 
 ---
 
@@ -392,7 +430,7 @@ existing code compiles without modification. The only action required is updatin
 `BotKeyboardFactory` beans to accept `BotDynamicCallbackQueryService` if you use the
 new `dynamicRow` builder method.
 
-See the full details in the [Docusaurus migration page](../docs/migration/0.0.3-to-0.0.4).
+See the full details in the [Docusaurus migration page](docs/migration/0.0.3-to-0.0.4.md).
 
 ---
 

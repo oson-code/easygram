@@ -18,8 +18,10 @@ Get up and running with Easygram in 5 minutes.
 ## 1. Create a Spring Boot Application
 
 Create a new Spring Boot project (using Spring Initializr or your IDE) with dependencies:
-- Spring Web (optional, needed only for webhook transport)
 - Spring Boot Starter
+
+You do not need to add Spring Web: the Easygram starter already brings it (the webhook transport
+needs it), so the application also starts an embedded web server on port 8080.
 
 ## 2. Add Easygram Dependency
 
@@ -117,8 +119,11 @@ gradle bootRun
 You should see output like:
 ```
 Starting MyBotApplication
-... your bot token is loaded ...
-Bot started successfully!
+...
+Bot started. Bot : BotMetadata(...)
+Easygram transport: LONG_POLLING — polling Telegram getUpdates
+...
+Telegram long polling bot session started
 ```
 
 ## 7. Test Your Bot
@@ -151,17 +156,23 @@ public PlainReply onMenu() {
         .keyboardRow(new KeyboardRow("Option 1"))
         .keyboardRow(new KeyboardRow("Option 2"))
         .build();
-    return PlainReply.of("Choose an option:").withMarkup(keyboard);
+    return PlainReply.of("Choose an option:").withKeyboard(keyboard);
 }
 ```
 
 ### Build Stateful Workflows
 ```java
 @BotCommand("/register")
-@BotChatState("REGISTRATION")
-@BotForwardChatState("REGISTERED")
-public String handleRegistration() {
+@BotForwardChatState("AWAITING_NAME")
+public String startRegistration() {
     return "Great! Please enter your name:";
+}
+
+@BotTextDefault
+@BotChatState("AWAITING_NAME")      // only fires while the chat is in this state
+@BotClearChatState
+public String collectName(@BotTextValue String name) {
+    return "Nice to meet you, " + name + "!";
 }
 ```
 
@@ -184,15 +195,23 @@ public String handleRegistration() {
 - Check `@BotOrder` if multiple handlers exist
 - Ensure no earlier handler matches first (Tier 1 > Tier 2 > Tier 3)
 
-### Port already in use (Webhook only)
+### Port already in use
+The starter includes Spring Web, so every transport starts an embedded web server on port 8080.
 - Change the port in `application.yml`:
 ```yaml
 server:
   port: 8081
 ```
+- Or, for a long-polling or consumer bot that serves no HTTP endpoints, turn the web server off:
+```yaml
+spring:
+  main:
+    web-application-type: none
+```
 
 ### "No qualifying bean of type BotChatStateService"
-- Add `core-chatstate` dependency:
+- `core-chatstate` is a dependency of `core`, so every Easygram module brings the in-memory
+  default. If you still see this error, check that the dependency was not excluded:
 ```xml
 <dependency>
     <groupId>uz.osoncode.easygram</groupId>

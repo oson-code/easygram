@@ -11,6 +11,12 @@ A summary of every new feature and reliability improvement in Easygram **0.0.7**
 **no breaking changes** — all additions are either additive or opt-in. For migration instructions
 see the [0.0.6 → 0.0.7 migration guide](./migration/0.0.6-to-0.0.7.md).
 
+:::note Changed in 0.1.0
+Some 0.0.7 behaviour described here changed in 0.1.0: controller exception handlers are scoped to
+their controller, Telegram `429` is rethrown, and the RabbitMQ consumer rejects failed messages
+without requeue instead of ACKing them. See [What's New in 0.1.0](./whatsnew-0.1.0.md).
+:::
+
 ---
 
 ## 1. Duplicate Handler Condition Detection at Startup
@@ -217,14 +223,14 @@ public BotStartTrigger warmupTrigger() {
 Analogous to how routing handler duplicates were added in this release, Easygram now also
 detects duplicate `@BotExceptionHandler` registrations at startup.
 
-If two methods inside the same `@BotController` (or two inside `@BotControllerAdvice` beans)
+If two methods inside `@BotController` beans (or two inside `@BotControllerAdvice` beans)
 declare `@BotExceptionHandler` for the **same exception type** and the **same effective
 `@BotChatState`**, the application fails to start with a `BeanCreationException`:
 
 ```
-Duplicate @BotExceptionHandler mapping detected for condition [com.example.OrderController|java.lang.RuntimeException:state:]:
+Duplicate @BotExceptionHandler mapping detected for condition [java.lang.RuntimeException:state:]:
   First  : OrderController#onRuntimeError
-  Second : OrderController#onRuntimeErrorDuplicate
+  Second : PaymentController#onRuntimeErrorDuplicate
 Remove or rename one of the conflicting exception handler methods.
 ```
 
@@ -232,7 +238,6 @@ Remove or rename one of the conflicting exception handler methods.
 
 | Dimension | Must both match |
 |---|---|
-| Scope | Both in the same `@BotController` class, or both in `@BotControllerAdvice` beans |
 | Exception type | `RuntimeException`, `TelegramApiException`, etc. |
 | Effective `@BotChatState` | Both have no state, or both have the same state value(s) |
 
@@ -281,26 +286,24 @@ concurrent load:
 |---|---|
 | **Thread-safe handler registry** | `BotHandlerRegistry` lists are now `CopyOnWriteArrayList`, preventing `ConcurrentModificationException` if handlers are iterated concurrently during hot reload |
 | **Bounded regex cache** | `@BotTextPattern` compiled patterns are cached in an LRU map capped at 512 entries, preventing unbounded heap growth when many unique patterns are dynamically generated |
-| **Exception handler resolution** | `@BotExceptionHandler` methods in a `@BotController` handle only that controller's exceptions and always win over `@BotControllerAdvice` handlers; within each group the most specific exception type wins. An exception that no handler matches is matched against its causes (e.g. a `TelegramApiException` wrapped by the sender), and it is routed exactly once, however many filters are in the chain |
-| **Telegram send error classification** | `BotApiMethodsSenderFilter` classifies Telegram API errors: **4xx (permanent)** are logged and suppressed; **429, 5xx and network errors** are logged and re-thrown to your `@BotExceptionHandler` methods |
-| **RabbitMQ reject-without-requeue policy** | `RabbitBotUpdateListener` rejects failed messages without requeue — no infinite requeue loops, and failed messages reach a Dead-Letter Exchange when one is configured |
+| **Stable exception handler tiebreak** | When multiple `@BotExceptionHandler` methods have equal `@BotOrder`, the winner is now deterministic (sorted by canonical class name) — no more non-deterministic handler selection across restarts |
+| **Telegram send error classification** | `BotApiMethodsSenderFilter` classifies Telegram API errors: **4xx (permanent)** are logged and suppressed; **5xx / network errors** are logged and re-thrown to your `@BotExceptionHandler` methods |
+| **RabbitMQ ACK-always policy** | `RabbitBotUpdateListener` always ACKs messages regardless of processing outcome — prevents infinite requeue loops on permanent failures |
 
 ### Telegram send error classification
 
 `BotApiMethodsSenderFilter` distinguishes between retryable and non-retryable Telegram API
 errors:
 
-- **4xx (client errors — e.g. `400 Bad Request`, `403 Forbidden`, `404 Not Found`)**, except
-  429 — logged as `ERROR` and **suppressed**. These are permanent: resending the same payload to
+- **4xx (client errors — e.g. `400 Bad Request`, `403 Forbidden`, `404 Not Found`)** —
+  logged as `ERROR` and **suppressed**. These are permanent: resending the same payload to
   Telegram will never succeed. Re-throwing would cause broker transports (RabbitMQ, Kafka)
   to enter an infinite requeue loop. Fix the message payload in your handler instead.
-- **429 Too Many Requests, 5xx and network errors** — transient; logged as `ERROR` and
-  **re-thrown** so your `@BotExceptionHandler` methods can apply retry or alert logic. The
-  sender wraps the checked `TelegramApiException` in a `RuntimeException`; exception handlers are
-  matched against the cause chain, so a `TelegramApiException` handler receives it.
+- **5xx / network errors** — logged as `ERROR` and **re-thrown** so your
+  `@BotExceptionHandler` methods can apply retry or alert logic.
 
 ```java
-// Only 429, 5xx and network errors reach this handler — other 4xx are already suppressed
+// Only 5xx and network errors reach this handler — 4xx are already suppressed
 @BotExceptionHandler(TelegramApiException.class)
 public void onTelegramError(TelegramApiException e) {
     log.error("Transient Telegram API error (5xx or network): {}", e.getMessage());
@@ -308,15 +311,14 @@ public void onTelegramError(TelegramApiException e) {
 }
 ```
 
-### RabbitMQ consumer: reject-without-requeue policy
+### RabbitMQ consumer: ACK-always policy
 
-When using the `RABBIT_CONSUMER` transport, `RabbitBotUpdateListener` rejects a message whose
-processing failed **without requeueing it** (`AmqpRejectAndDontRequeueException`). A broken
-message (e.g. malformed JSON) is therefore never redelivered in a loop. Telegram 4xx rejections
-are suppressed by the sender and count as processed.
+When using the `RABBIT_CONSUMER` transport, `RabbitBotUpdateListener` always ACKs the AMQP
+message after processing — even if an exception occurred. This prevents a broken message
+(e.g., malformed JSON or a Telegram 4xx rejection) from being requeued indefinitely.
 
-To keep failed messages for inspection or replay, configure a **Dead-Letter Exchange (DLX)** on
-the queue — rejected messages are routed there; without a DLX they are discarded.
+If you need dead-letter routing for failed messages, configure a **Dead-Letter Exchange (DLX)**
+on the broker side.
 
 📖 [RabbitMQ Consumer — Error Handling & Reliability](./transports/rabbitmq-consumer-guide.md#error-handling--reliability)
 

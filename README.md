@@ -17,7 +17,8 @@
 - [Installation](#-installation)
 - [Transport Selection](#-transport-selection)
 - [Quick Start](#-quick-start)
-- [Internationalisation (i18n)](#internationalisation-i18n)
+- [Declarative Keyboards & Markups](#-declarative-keyboards--markups)
+- [Internationalisation (i18n)](#-internationalisation-i18n)
 - [Threading Model](#-threading-model)
 - [Module Documentation](#-module-documentation)
 - [Building from Source](#-building-from-source)
@@ -35,8 +36,8 @@
 - **Composable filter pipeline** — `BotFilter` to intercept every update before handlers (auth, logging, rate-limiting, …)
 - **Chat state management** — `@BotChatState` + pluggable `BotChatStateService`; ships with a thread-safe in-memory default; annotation-driven transitions via `@BotForwardChatState` / `@BotClearChatState`
 - **Handler priority** — `@BotOrder` for fine-grained control when multiple handlers match
-- **Exception handling** — `@BotExceptionHandler` per exception type inside `@BotController`
-- **Multiple return types** — `BotApiMethod<?>`, `Collection<BotApiMethod<?>>`, `Collection<Object>` (mixed), `String`, `LocalizedReply`, or `void`
+- **Exception handling** — `@BotExceptionHandler` per exception type, local to a `@BotController` or global in a `@BotControllerAdvice`
+- **Multiple return types** — `BotApiMethod<?>`, `Collection<BotApiMethod<?>>`, `Collection<Object>` (mixed), `String`, `PlainReply`, `LocalizedReply`, or `void`
 - **Broker publishing** — publish every update to Kafka or RabbitMQ via a single dependency
 - **Internationalisation (i18n)** — `core-i18n` provides locale resolution, `BotMessageSource`, `BotKeyboardFactory`, `@BotReplyButton`, `LocalizedReply` return type, and `Locale` injection out-of-the-box
 - **Fully overridable** — every bean uses `@ConditionalOnMissingBean`; swap anything without forking
@@ -69,7 +70,8 @@ easygram/
 ├── messaging-api/              # Kafka + RabbitMQ publisher/consumer transports (optional deps)
 │
 ├── spring-boot-starter/        # One-stop dependency: pulls transports + core + core-i18n
-└── samples/                    # Runnable example applications for each transport
+├── samples/                    # Runnable example applications for each transport
+└── e2e/                        # End-to-end suite: every sample bot in Docker against a mock Bot API
 ```
 
 ### Dependency graph
@@ -78,9 +80,9 @@ easygram/
 graph TD
     CA[core-api] --> CC[core-chatstate]
     CA --> CI[core-i18n]
-    CA --> CO[core-observability]
     CA --> C[core]
     CC --> C
+    C --> CO[core-observability]
     C --> LP[longpolling]
     C --> WH[webhook]
     C --> MA[messaging-api]
@@ -124,12 +126,16 @@ implementation("uz.osoncode.easygram:spring-boot-starter:0.1.0")
 ```
 
 > For broker publisher/consumer dependencies, see the relevant [module READMEs](#-module-documentation).
+>
+> Upgrading from 0.0.x? Read [What's New in 0.1.0](docs/docs/whatsnew-0.1.0.md) and the
+> [0.0.7 → 0.1.0 migration guide](docs/docs/migration/0.0.7-to-0.1.0.md) — invocation filters now
+> run in `getOrder()` order (breaking), and several fixes change runtime behaviour.
 
 ---
 
 ## 🔀 Transport Selection
 
-Set `easygram.transport` (or env var `TELEGRAM_BOT_TRANSPORT`) to choose the update source:
+Set `easygram.update.transport` (or env var `EASYGRAM_UPDATE_TRANSPORT`) to choose the update source:
 
 | Value | Default | Description | Module README |
 |---|---|---|---|
@@ -137,8 +143,11 @@ Set `easygram.transport` (or env var `TELEGRAM_BOT_TRANSPORT`) to choose the upd
 | `WEBHOOK` | | Receives POSTs from Telegram at a configured URL | [webhook/README.md](webhook/README.md) |
 | `KAFKA_CONSUMER` | | Consumes JSON updates from a Kafka topic | [messaging-api/README.md](messaging-api/README.md) |
 | `RABBIT_CONSUMER` | | Consumes JSON updates from a RabbitMQ queue | [messaging-api/README.md](messaging-api/README.md) |
+| `NONE` | | Starts no transport — the application feeds updates to the framework itself | [core/README.md](core/README.md#transport--messaging-matrix) |
 
-Only **one** transport is active at a time. See the linked module README for full configuration properties.
+Only **one** transport is active at a time. Publishing received updates to a broker is configured
+separately with `easygram.messaging.producer.type` (see [messaging-api/README.md](messaging-api/README.md)).
+See the linked module README for full configuration properties.
 
 ---
 
@@ -157,7 +166,8 @@ Only **one** transport is active at a time. See the linked module README for ful
 ```yaml
 easygram:
   token: ${BOT_TOKEN}
-  # transport: LONG_POLLING   # optional; LONG_POLLING is the default
+  # update:
+  #   transport: LONG_POLLING   # optional; LONG_POLLING is the default
 ```
 
 ### 2. Create your main class
@@ -265,7 +275,8 @@ easygram:
     default-locale: en
 ```
 
-See [core-i18n/README.md](core-i18n/README.md) for full usage.
+With `enabled: true`, handlers can also return `LocalizedReply.of("welcome", user.getFirstName())`
+(Java `MessageFormat` placeholders such as `{0}`). See [core-i18n/README.md](core-i18n/README.md) for full usage.
 
 ---
 
@@ -283,6 +294,9 @@ See [core-i18n/README.md](core-i18n/README.md) for full usage.
 | Messaging (Kafka + RabbitMQ) | `messaging-api` | [messaging-api/README.md](messaging-api/README.md) |
 | Spring Boot Starter | `spring-boot-starter` | [spring-boot-starter/README.md](spring-boot-starter/README.md) |
 | Samples (runnable apps) | — | [samples/README.md](samples/README.md) |
+| End-to-end suite | — | [e2e/README.md](e2e/README.md) |
+
+The full documentation site (guides, API reference, migration notes) lives in [`docs/docs`](docs/docs/intro.md).
 
 ---
 
@@ -292,10 +306,10 @@ Understanding how Easygram processes updates prevents common performance issues.
 
 ### How updates flow through the executor
 
-Every incoming update (from any transport) is submitted to an `ExecutorService`:
+With **long polling**, every update of a `getUpdates` batch is submitted to an `ExecutorService`:
 
 ```
-Telegram  ──▶  transport thread  ──▶  ExecutorService.submit()  ──▶  worker thread
+Telegram  ──▶  polling thread  ──▶  ExecutorService.submit()  ──▶  worker thread
                                                                          │
                                                                          ▼
                                                               BotFilter chain
@@ -304,14 +318,20 @@ Telegram  ──▶  transport thread  ──▶  ExecutorService.submit()  ─�
                                                               TelegramClient.execute()
 ```
 
-The **default pool size is `max(2, availableProcessors())`** — automatically sized for the host. Telegram delivers up to 100 updates per long-poll response; a single-threaded executor would process them serially. The fixed pool processes them in parallel, up to the pool size.
+The **webhook**, **Kafka** and **RabbitMQ** transports do not use this executor: they process each
+update synchronously on the thread that received it (the servlet request thread or the listener
+container thread), so their concurrency is governed by the web server or listener container settings.
+
+The default executor is a fixed pool of **`max(2, availableProcessors())`** threads named
+`easygram-update-N`, with a bounded queue of 500 updates. Telegram delivers up to 100 updates per
+long-poll response; the pool processes them in parallel, up to the pool size.
 
 ### Blocking inside handlers
 
-The worker thread is held for the entire filter chain + handler invocation. Any blocking operation (database query, HTTP call, file I/O) inside a handler method holds that thread. If all worker threads are blocked simultaneously, the queue grows unbounded.
+The worker thread is held for the entire filter chain + handler invocation. Any blocking operation (database query, HTTP call, file I/O) inside a handler method holds that thread. If all worker threads are blocked and the queue is full, the default executor's `CallerRunsPolicy` runs the next update on the polling thread itself, which slows down polling until workers free up.
 
 **Guidance:**
-- Keep handlers non-blocking where possible — `String` replies are serialised on the same thread
+- Keep handlers non-blocking where possible — replies are sent synchronously on the same thread after the handler returns
 - For heavy work, delegate to a separate `@Async` bean or submit to a dedicated executor
 - Override the default executor to tune the pool size:
 
@@ -328,7 +348,8 @@ On JDK 21+ you can use virtual threads:
 ```java
 @Bean
 EasygramExecutorServiceProvider executorServiceProvider() {
-    return () -> Executors.newVirtualThreadPerTaskExecutor();
+    ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor();
+    return () -> pool;   // always return the same instance — the framework shuts it down on close
 }
 ```
 
@@ -354,11 +375,14 @@ mvn package -DskipTests
 
 See [samples/README.md](samples/README.md) for what each sample does and the config to run it.
 
+To run every sample bot end to end in Docker against a mock Telegram Bot API (with Kafka and
+RabbitMQ), use `e2e/run.sh` — see [e2e/README.md](e2e/README.md).
+
 ---
 
 ## 🤝 Contributing
 
-Contributions are welcome! Please [open an issue](https://github.com/oson-code/easygram/issues) or submit a merge request. Follow the existing code style, add tests for new behaviour, and describe your changes clearly.
+Contributions are welcome! Please [open an issue](https://github.com/oson-code/easygram/issues) or submit a pull request — see [CONTRIBUTING.md](CONTRIBUTING.md). Follow the existing code style, add tests for new behaviour, and describe your changes clearly.
 
 ---
 

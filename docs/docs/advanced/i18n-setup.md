@@ -21,9 +21,26 @@ keyboards, and automatic `Locale` injection into handler methods — all built o
 <dependency>
     <groupId>uz.osoncode.easygram</groupId>
     <artifactId>core-i18n</artifactId>
-    <version>0.0.7</version>
+    <version>0.1.0</version>
 </dependency>
 ```
+
+### Enable i18n
+
+i18n support is **off by default**, even when `core-i18n` is on the classpath (as it is with
+`spring-boot-starter`). Nothing in this page — `LocalizedReply`, `BotMessageSource`,
+`BotKeyboardFactory`, `Locale` injection, locale-aware `@BotReplyButton` / `@BotInlineQuery`
+matching — is registered until you enable it:
+
+```yaml
+easygram:
+  i18n:
+    enabled: true   # required — BotI18nAutoConfiguration is skipped otherwise
+```
+
+Without it, injecting `BotMessageSource` or `BotKeyboardFactory` fails at startup with
+`NoSuchBeanDefinitionException`, and a handler returning `LocalizedReply` has no return-type
+handler.
 
 ### Create Message Files
 
@@ -113,6 +130,7 @@ spring:
 ```yaml
 easygram:
   i18n:
+    enabled: true
     default-locale: en # used when user has no language_code set
 ```
 
@@ -126,7 +144,7 @@ easygram:
 locale. Optional varargs are substituted via `MessageFormat` (`{0}`, `{1}`, …).
 
 ```java
-import uz.osoncode.easygram.core.i18n.reply.LocalizedReply;
+import uz.osoncode.easygram.core.i18n.LocalizedReply;
 
 @BotCommand("/start")
 public LocalizedReply onStart(User user) {
@@ -210,6 +228,11 @@ return LocalizedReply.builder()
 
 *Since 0.0.6*
 
+`LocalizedReply.Builder` behaves exactly like `PlainReply.Builder` (since 0.1.0): `markupId()`
+keeps `markupParams` and `keyboard` set earlier on the builder, so the call order does not
+matter, and `null` passed to `callbackUrl()` / `callbackCacheTime()` clears the value instead
+of turning callback answering on (or throwing).
+
 ---
 
 ## 3. BotMessageSource — Direct Usage
@@ -253,6 +276,9 @@ public class InfoController {
 | `getOrDefault(String code, String defaultMessage, BotRequest request, Object... args)` | Returns `defaultMessage` if the key is missing |
 | `resolveLocale(BotRequest request)` | Returns the `Locale` resolved for this request |
 
+A missing key does not throw: both `getMessage` variants (and therefore `LocalizedReply` and
+`BotKeyboardFactory` labels) log a `WARN` and return the key itself.
+
 ---
 
 ## 4. BotKeyboardFactory — Localized Keyboards
@@ -295,17 +321,18 @@ public class MyKeyboards {
 
     @BotMarkup("inline_actions")
     public InlineKeyboardMarkup inlineActions(BotRequest request) {
-        // .row() takes alternating (messageKey, callbackData) pairs — must be even count
+        // .row(String...) — each key is the label AND the callback data ("btn.yes", "btn.no")
         return keyboardFactory.inline(request)
-            .row("btn.yes", "action:yes", "btn.no", "action:no")
+            .row("btn.yes", "btn.no")
             .build();
     }
 
     @BotMarkup("settings_inline")
     public InlineKeyboardMarkup settingsInline(BotRequest request) {
+        // custom callback data — build the buttons with inlineButton(key, callbackData, request)
         return keyboardFactory.inline(request)
-            .row("btn.profile", "settings:profile")
-            .row("btn.back", "settings:back")
+            .row(keyboardFactory.inlineButton("btn.profile", "settings:profile", request))
+            .row(keyboardFactory.inlineButton("btn.back", "settings:back", request))
             .build();
     }
 }
@@ -329,8 +356,10 @@ public class MyKeyboards {
 |---|---|
 | `keyboardFactory.inline(BotRequest request)` | Create builder; locale from request |
 | `keyboardFactory.inline(Locale locale)` | Create builder; explicit locale |
-| `.row(String... textAndCallbackPairs)` | Alternating `(messageKey, callbackData)` pairs; must be even count |
-| `.row(InlineKeyboardButton... buttons)` | Add pre-built inline buttons |
+| `.row(String... buttonCodes)` | One button per code; the code is both the message key for the label and the `callbackData` |
+| `.row(InlineKeyboardButton... buttons)` | Add pre-built inline buttons (e.g. from `inlineButton(key, callbackData, request)`) |
+| `.dynamicRow(String textCode, BotDynamicCallbackData payload)` | One [dynamic-callback](./dynamic-callback-query.md) button |
+| `.dynamicRow(DynamicButtonEntry... entries)` | Several dynamic-callback buttons; create entries with `BotKeyboardFactory.entry(textCode, payload)` |
 | `.build()` | Returns `InlineKeyboardMarkup` |
 
 ### Individual Button Factories
@@ -387,9 +416,10 @@ public class ProfileController {
 
 ## 6. @BotReplyButton with i18n Keys
 
-When `core-i18n` is on the classpath, `@BotReplyButton` values are treated as **message-bundle
-keys** rather than literal strings. The framework resolves each key and matches the incoming
-reply-button text against all known localized variants.
+When i18n is enabled (`easygram.i18n.enabled: true`), `@BotReplyButton` values are treated as
+**message-bundle keys** rather than literal strings. The framework resolves each key in the
+**current user's locale** and compares the result with the incoming message text, so the
+button labels must come from the same bundle (e.g. via `BotKeyboardFactory`).
 
 This means a single handler covers all languages simultaneously:
 
@@ -415,9 +445,9 @@ public class RegistrationController {
 
 ## 7. @BotInlineQuery with i18n Keys
 
-The same i18n pattern applies to `@BotInlineQuery`. When `core-i18n` is on the classpath,
-`value` entries are treated as **message-bundle keys** — resolved per user locale before
-being compared against the incoming inline query text.
+The same i18n pattern applies to `@BotInlineQuery`. When i18n is enabled, `value` entries are
+treated as **message-bundle keys** — resolved per user locale before being compared (exact
+match) against the incoming inline query text.
 
 ```properties
 # messages/bot_en.properties
@@ -435,12 +465,12 @@ public class InlineController {
 
     // matches "@YourBot search" for EN users, "@YourBot поиск" for RU users
     @BotInlineQuery("inline.search")
-    public void onSearch(InlineQuery query, @BotInlineQueryValue String text) {
+    public AnswerInlineQuery onSearch(InlineQuery query, @BotInlineQueryValue String text) {
         List<InlineQueryResult> results = catalogService.search(text);
-        bot.execute(AnswerInlineQuery.builder()
+        return AnswerInlineQuery.builder()
             .inlineQueryId(query.getId())
             .results(results)
-            .build());
+            .build();
     }
 
     @BotInlineQuery("inline.order")
@@ -479,6 +509,16 @@ public class LocaleConfig {
 ```
 
 The `BotLocaleResolver` bean is picked up automatically — no additional registration needed.
+It is used everywhere a locale is resolved: `BotMessageSource`, `LocalizedReply`,
+`BotKeyboardFactory`, `Locale` parameters, the locale-aware matchers, and
+`BotLocaleSetterFilter` — a filter (order `Integer.MIN_VALUE + 100`) that sets Spring's
+`LocaleContextHolder` for the duration of each update, so code that calls
+`LocaleContextHolder.getLocale()` sees the user's locale.
+
+Every i18n bean (`BotLocaleResolver`, `BotMessageSource`, `BotKeyboardFactory`,
+`BotLocaleArgumentResolver`, `BotLocaleSetterFilter`, the `BotReplyButtonMatcher` /
+`BotInlineQueryMatcher`, `BotLocalizedReplyReturnTypeHandler`) is
+`@ConditionalOnMissingBean` and can be replaced the same way.
 
 ---
 
@@ -487,7 +527,8 @@ The `BotLocaleResolver` bean is picked up automatically — no additional regist
 ```yaml
 easygram:
   i18n:
-    default-locale: en # Fallback locale when language_code is absent
+    enabled: true      # Required; default false
+    default-locale: en # Fallback locale when language_code is absent (default: en)
 
 spring:
   messages:
@@ -505,7 +546,9 @@ spring:
 4. `"en"` hard fallback
 
 Both `"en"` and `"en-US"` resolve to `bot_en.properties`. Completely unknown codes fall back to
-`bot.properties`.
+`bot.properties` — unless the JVM's default locale has its own bundle: Spring Boot's
+`spring.messages.fallback-to-system-locale` is `true` by default, so set it to `false` to fall
+back straight to `bot.properties`.
 
 ---
 
@@ -555,6 +598,9 @@ public class RegistrationKeyboards {
 @BotController
 public class RegistrationController {
 
+    // A BotRequest (and its attributes) lives for one update only — keep wizard data elsewhere
+    private final Map<Long, String> draftNames = new ConcurrentHashMap<>();
+
     // Entry point
 
     @BotCommand("/register")
@@ -568,8 +614,8 @@ public class RegistrationController {
     @BotText
     @BotChatState("ENTER_NAME")
     @BotForwardChatState("ENTER_PHONE")
-    public LocalizedReply onName(BotRequest request, @BotTextValue String name) {
-        request.getAttributes().put("reg.name", name);
+    public LocalizedReply onName(Chat chat, @BotTextValue String name) {
+        draftNames.put(chat.getId(), name);
         return LocalizedReply.of("register.step.phone").withMarkup("reg_cancel");
     }
 
@@ -578,11 +624,10 @@ public class RegistrationController {
     @BotContact
     @BotChatState("ENTER_PHONE")
     @BotForwardChatState("CONFIRM")
-    public LocalizedTemplate onPhone(BotRequest request) {
-        String phone = request.getUpdate().getMessage().getContact().getPhoneNumber();
-        request.getAttributes().put("reg.phone", phone);
-        // Template mixes bundle key ${register.confirm.prompt} with runtime value #{0}
-        return LocalizedTemplate.of("${register.confirm.prompt}\n\n#{0}", phone);
+    public LocalizedReply onPhone(Contact contact) {
+        // bundle: register.confirm.prompt=Please confirm your phone number:\n\n{0}
+        return LocalizedReply.of("register.confirm.prompt", contact.getPhoneNumber())
+                .withMarkup("reg_confirm");
     }
 
     // Confirmation
@@ -590,8 +635,8 @@ public class RegistrationController {
     @BotReplyButton("btn.confirm")
     @BotChatState("CONFIRM")
     @BotClearChatState
-    public LocalizedReply onConfirm(BotRequest request, User user) {
-        String name = (String) request.getAttributes().get("reg.name");
+    public LocalizedReply onConfirm(Chat chat) {
+        String name = draftNames.remove(chat.getId());
         // Save to database …
         return LocalizedReply.of("register.done", name).withMarkup("main_menu");
     }
@@ -624,6 +669,6 @@ public class RegistrationController {
 
 See also:
 - [Parameter Injection](../core-concepts/parameter-injection) — `Locale` injection details
-- [Return Types](../core-concepts/return-types) — `LocalizedReply` and `LocalizedTemplate`
+- [Return Types](../core-concepts/return-types) — `LocalizedReply`
 - [Markup & Keyboards](./markup-system) — `@BotMarkup` and `@BotConfiguration`
 - [Custom Argument Resolvers](./custom-argument-resolvers) — extend parameter injection

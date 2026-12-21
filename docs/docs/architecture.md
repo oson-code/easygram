@@ -44,7 +44,8 @@ Easygram is built on a **modular, multi-module Maven architecture** where each m
 Contains:
 - All custom annotations (`@BotCommand`, `@BotText`, etc.)
 - Handler interfaces (`BotFilter`, `BotArgumentResolver`, `BotReturnTypeHandler`)
-- Model classes (`BotRequest`, `BotResponse`, `Update`, `User`, `Chat`)
+- Model classes (`BotRequest`, `BotResponse`, `BotMetadata`); `Update`, `User` and `Chat` come from the telegrambots library
+- Reply types (`PlainReply`) and the `BotChatStateService` interface
 - Configuration interfaces (`BotConfigurer`)
 
 Every module depends on `core-api`.
@@ -64,10 +65,10 @@ Contains:
 Depends on: `core-api`, `core-chatstate`
 
 ### core-chatstate
-**Optional chat state service (in-memory default).**
+**Default chat state service (in-memory).** A dependency of `core`, so every transport module brings it.
 
 Contains:
-- `InMemoryBotChatStateService` (thread-safe, for development/single-instance)
+- `InMemoryBotChatStateService` (thread-safe, for development/single-instance), registered by `ChatStateAutoConfiguration` when no other `BotChatStateService` bean exists
 
 Replaceable with custom `BotChatStateService` implementations (Redis, JDBC, etc.) by providing your own `@Bean`.
 
@@ -82,16 +83,20 @@ Contains:
 - `LocalizedReply` return type
 - Locale argument resolver
 
+Disabled by default — set `easygram.i18n.enabled: true` to register these beans.
+
 Depends on: `core-api`
 
 ### core-observability
 **Observability hooks.**
 
 Contains:
-- Metrics collection interfaces
-- Tracing integration points
+- `BotObservabilityFilter` — a Micrometer `Observation` per update (`easygram.update` timer and span) and the `easygram.handler.errors` counter
+- `BotHealthIndicator` and `BotInfoContributor` for Spring Boot Actuator
 
-Depends on: `core-api`
+Optional in `spring-boot-starter` — declare it explicitly to use it.
+
+Depends on: `core`
 
 ### Transports
 - **longpolling** — Polling updates from Telegram API (default)
@@ -106,9 +111,12 @@ Depends on: `core-api`
 **One-stop dependency.**
 
 Pulls in:
-- `core`, `core-chatstate`, `core-i18n`, `core-observability`
-- All transports (`longpolling`, `webhook`)
-- `messaging-api` (Kafka + RabbitMQ publishing and consuming)
+- `core`, `core-chatstate`, `core-i18n`
+- All transports (`longpolling`, `webhook` — and with it `spring-boot-starter-web`)
+- `messaging-api` (Kafka + RabbitMQ publishing and consuming; add `spring-kafka` or `spring-boot-starter-amqp` yourself)
+
+`core-observability` is declared as an optional dependency, so it is **not** pulled in — add it
+explicitly if you need metrics, tracing or the health indicator.
 
 ### samples
 **Runnable Spring Boot applications** demonstrating each transport and pattern.
@@ -118,13 +126,18 @@ Pulls in:
 ### 1. Transport-Specific Bot (e.g., LongPollingBot)
 Receives updates from Telegram and calls `Bot.handleUpdate(Update)`.
 
+Handlers, markups and exception handlers are registered once all singletons are created, before
+any update source starts (long polling, the embedded web server, broker listener containers), so
+the first updates — including a backlog queued while the bot was down — find a complete registry.
+
 ### 2. Filter Chain
 Each update passes through an ordered chain of `BotFilter` implementations:
 
 ```java
-public interface BotFilter {
-    void doFilter(BotRequest request, BotResponse response, BotFilterChain chain) throws Exception;
-    int getOrder(); // Lower value = higher priority
+public interface BotFilter extends Comparable<BotFilter> {
+    void doFilter(BotRequest botRequest, BotResponse botResponse, BotFilterChain filterChain);
+    default int getOrder() { return Integer.MAX_VALUE; } // Lower value = higher priority
+    default boolean shouldFilter(BotRequest botRequest, BotResponse botResponse) { return true; }
 }
 ```
 
@@ -133,7 +146,8 @@ Built-in filters (in order):
 2. **BotContextSetterFilter** *(order `MIN_VALUE+1`)* — Resolve `User` and `Chat` from update
 3. **BotObservabilityFilter** *(order `MIN_VALUE+2`)* — Wrap update in Micrometer `Observation`
 4. **BotApiMethodsSenderFilter** *(order `MIN_VALUE+3`)* — Execute queued API calls
-5. **BotUpdatePublishingFilter** — Publish update to broker (if enabled)
+5. **BotLocaleSetterFilter** *(order `MIN_VALUE+100`, `core-i18n` with i18n enabled)* — Store the user's locale in `LocaleContextHolder`
+6. **BotUpdatePublishingFilter** *(order `MIN_VALUE+1000`)* — Publish update to broker (if a producer is configured)
 
 Custom filters can be inserted at any priority level.
 
@@ -142,20 +156,23 @@ Custom filters can be inserted at any priority level.
 The dispatcher searches in order, stopping at first match:
 
 **Tier 1: State Handlers**
-- Methods with `@BotChatState` where at least one state value matches user's current state
+- Methods with an effective `@BotChatState` (method-level, else class-level) naming at least one state — routing and default annotations alike; they match only when the chat is in one of those states
 - Always executed first (highest priority)
 - Ensures stateful handlers take precedence
 
 **Tier 2: Bot Handlers**
 - Spec-type handlers (`@BotCommand`, `@BotText`, `@BotCallbackQuery`, etc.)
-- No state restriction
+- No state restriction (an empty or `BotChatState.ANY` value counts as none)
 - Executed only if no Tier 1 match
+- An empty value — `@BotCommand()`, `@BotText()`, `@BotCallbackQuery()` — is a catch-all for its update kind and, at equal `@BotOrder`, is tried after the specific mappings
+- In groups, a command addressed to another bot (`/start@OtherBot`) does not match
 
 **Tier 3: Default Handlers**
 - `@BotDefaultHandler`, `@BotTextDefault`, `@BotDefaultCallbackQuery`, etc.
 - No state restriction
 - Executed only if no Tier 1 or Tier 2 match
-- Fallback for unmatched updates
+- Fallback for unmatched updates; the global `@BotDefaultHandler` yields to the per-kind defaults
+- When no tier matches, dispatch fails with `IllegalStateException("No handler found for update: …")`
 
 ### 4. Handler Method Invocation
 
@@ -175,6 +192,7 @@ All resolvable parameters:
 - `Update` — Raw Telegram update
 - `User` — Sender
 - `Chat` — Chat context
+- `Message` — The message of the update; for edited messages, channel posts and business messages it is taken from that field
 - `BotRequest` — Internal request (filter context); also carries `setAttribute`/`getAttribute` for cross-cutting data
 - `BotResponse` — Internal response accumulator; also carries `setAttribute`/`getAttribute`
 - `TelegramClient` — API client
@@ -196,14 +214,12 @@ The return value is converted to `BotApiMethod` calls:
 ```java
 // Return type → Handler behavior
 String → SendMessage to current chat
-PlainReply → SendMessage + optional keyboard
-PlainTextTemplate → SendMessage with #{index} token substitution
+PlainReply → SendMessage + optional keyboard; PlainReply.of(text, args...) applies MessageFormat {0}, {1}, …
 BotApiMethod<?> → Enqueued and executed directly
 Collection<BotApiMethod<?>> → All executed in insertion order
 Collection<Object> → Per-element dispatch to matching handler
 void / null → No response sent
-LocalizedReply → MessageSource key lookup + SendMessage (core-i18n)
-LocalizedTemplate → Mixed ${key}/#{index} template + SendMessage (core-i18n)
+LocalizedReply → MessageSource key lookup with MessageFormat args + SendMessage (core-i18n)
 ```
 
 ### 5. Response Execution
@@ -244,21 +260,30 @@ Result: "Name saved!" is returned (Tier 1 handler executed).
 When a handler method throws an exception, the framework follows this path:
 
 ```
-Handler method throws Exception
+Handler method (or a filter) throws Exception
   
   
-BotDispatcher catches the exception
+DefaultBotFilterChain catches it — once, in the innermost chain link
   
-   @BotExceptionHandler found in same @BotController?
-        YES → invoke exception handler method → return response
+   @BotExceptionHandler in the @BotController that was handling the update?
+        YES → invoke exception handler method → its reply is still sent
   
-   @BotExceptionHandler found in any @BotControllerAdvice?
-        YES → invoke advice exception handler → return response
+   @BotExceptionHandler in any @BotControllerAdvice?
+        YES → invoke advice exception handler → its reply is still sent
   
-   NO handler found → exception propagates up to the BotFilter chain
-        Unhandled exception is logged; update processing ends silently
-            (no message sent to user)
+   No handler for the exception itself → repeat both checks for each cause
+     (outermost first), e.g. a TelegramApiException wrapped in a RuntimeException
+  
+   NO handler found → exception is logged once and rethrown to the transport
+        long polling: logged, nothing sent to the user
+        webhook: HTTP 500, Telegram redelivers the update
+        Kafka consumer: record redelivered by the container's error handler
+        RabbitMQ consumer: message rejected without requeue (dead-lettered if a DLX is set)
 ```
+
+Within each group the most specific exception type wins. A controller's handlers only see
+exceptions raised while that controller handled the update; exceptions from filters or other
+controllers go to `@BotControllerAdvice` handlers.
 
 :::tip Best Practice
 Always define a catch-all `@BotExceptionHandler(Exception.class)` in a `@BotControllerAdvice`
@@ -313,9 +338,17 @@ easygram:
       path: /webhook
       secret-token: ${WEBHOOK_SECRET}
 
-# Internationalisation (core-i18n module)
+# Long-polling tuning (longpolling module)
+easygram:
+  update:
+    long-polling:
+      limit: 100             # 1–100
+      timeout-seconds: 50
+
+# Internationalisation (core-i18n module) — disabled unless enabled: true
 easygram:
   i18n:
+    enabled: true
     default-locale: en
 
 # Broker integration (messaging-api module — omit block for standalone bots)
@@ -375,7 +408,7 @@ Map<String,Object> getAttributes() // unmodifiable
 - **Bot handler registry** — Shared and immutable after startup
 - **Chat state service** — Pluggable (in-memory default is thread-safe)
 - **Argument resolvers** — Must be thread-safe
-- **ExecutorService** — Optional batch processing for updates
+- **ExecutorService** — Long polling hands every update of a batch to the bot's executor (`EasygramExecutorServiceProvider`); the webhook transport processes an update on the HTTP request thread, and broker consumers on the listener container thread
 
 ## Dependency Injection
 

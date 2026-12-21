@@ -21,7 +21,7 @@ import java.lang.reflect.Parameter;
 public interface BotArgumentResolver {
 
     /**
-     * Called once at startup for each handler parameter.
+     * Called the first time a handler parameter is resolved; the match is cached.
      * Return true to claim ownership of this parameter.
      */
     boolean supportsParameter(Parameter parameter);
@@ -49,7 +49,28 @@ public interface BotArgumentResolver {
 
 `BotArgumentResolverFactory` auto-collects every `BotArgumentResolver` bean via
 `List<BotArgumentResolver>` injection. For each method parameter it streams through the list and
-returns the value from the **first matching resolver**. Unmatched parameters receive `null`.
+returns the value from the **first matching resolver**. The matching resolver is looked up on the
+first invocation and cached per parameter.
+
+If no resolver supports a parameter, invoking the handler fails with an
+`IllegalStateException` ("No BotArgumentResolver found for required parameter …"). The
+exception is the `Optional<T>` parameter, which receives `Optional.empty()`.
+
+### `Optional<T>` parameters
+
+A parameter declared as `Optional<T>` is unwrapped by the factory: it finds the resolver for
+`T` and injects `Optional.ofNullable(value)`. Resolvers that match by type should use
+`ParameterUtils.effectiveType(parameter)` (package `uz.osoncode.easygram.core.argumentresolver`)
+instead of `parameter.getType()` so that both `T` and `Optional<T>` work:
+
+```java
+@Override
+public boolean supportsParameter(Parameter parameter) {
+    return AppUser.class.isAssignableFrom(ParameterUtils.effectiveType(parameter));
+}
+```
+
+Annotation-based resolvers need no change — the annotation is on the parameter either way.
 
 Use `@Order(n)` to control priority — **lower value = higher priority**. Built-in resolvers carry
 no explicit order, so any `@Order` value below `Integer.MAX_VALUE` takes precedence over them.
@@ -64,24 +85,41 @@ public class MyResolver implements BotArgumentResolver { ... }
 
 ## Built-in Resolvers
 
-All 16 resolvers are registered automatically by `CoreAutoConfiguration`.
+The resolvers below are registered automatically by `CoreAutoConfiguration` (and
+`BotI18nAutoConfiguration` for `Locale`). Type-based resolvers also accept `Optional<T>`.
 
 | Resolver class | Resolved type / annotation | Notes |
 |---|---|---|
 | `BotUpdateArgumentResolver` | `Update` | Raw Telegram update object |
 | `BotUserArgumentResolver` | `User` | Message sender (set by `BotContextSetterFilter`) |
 | `BotChatArgumentResolver` | `Chat` | Chat context (set by `BotContextSetterFilter`) |
+| `BotMessageArgumentResolver` | `Message` | First present of message, edited message, channel post, edited channel post, business message, edited business message |
 | `BotRequestArgumentResolver` | `BotRequest` | Current request object |
 | `BotResponseArgumentResolver` | `BotResponse` | Mutable response accumulator |
 | `BotTelegramClientArgumentResolver` | `TelegramClient` | Telegram API client |
-| `BotMetadataArgumentResolver` | `BotMetadata` | Bot info: `id`, `username`, `token` |
+| `BotMetadataArgumentResolver` | `BotMetadata` | Bot info: `id`, `username`, `token` — **not registered as a bean in 0.1.0**; declare `@Bean BotMetadataArgumentResolver` yourself, or read `botRequest.getBotMetadata()` |
 | `BotThrowableArgumentResolver` | `Throwable` (or any subclass) | Exception — only populated in `@BotExceptionHandler` |
-| `BotCallbackQueryDataArgumentResolver` | `@BotCallbackQueryData String` | Callback query data string |
-| `BotCommandArgumentResolver` | `@BotCommandValue String` | Matched command, e.g. `/start` |
-| `BotTextArgumentResolver` | `@BotTextValue String` | Full message text |
+| `BotCallbackQueryDataArgumentResolver` | `CallbackQuery`, or `@BotCallbackQueryData String` | Callback query object, or its data string |
+| `BotDynamicCallbackDataArgumentResolver` | `BotDynamicCallbackData` | Parsed dynamic callback — see [Dynamic Callback Queries](./dynamic-callback-query.md) |
+| `BotCommandArgumentResolver` | `@BotCommandValue String` | First token of the message text, e.g. `/start` |
+| `BotTextArgumentResolver` | `@BotTextValue String` | Full message text (of the same message `Message` resolves to) |
 | `BotCommandQueryParamBotArgumentResolver` | `@BotCommandQueryParam T` | **Positional** second token after command, converted via Jackson |
 | `BotContactArgumentResolver` | `Contact` | Contact — only in `@BotContact` handlers |
 | `BotLocationArgumentResolver` | `Location` | Location — only in `@BotLocation` handlers |
+| `BotInlineQueryArgumentResolver` | `InlineQuery` | Inline query object |
+| `BotInlineQueryValueArgumentResolver` | `@BotInlineQueryValue String` | Inline query text |
+| `BotChosenInlineResultArgumentResolver` | `ChosenInlineQuery` | Chosen inline result |
+| `BotChosenInlineResultIdArgumentResolver` | `@BotChosenInlineResultId String` | Chosen inline result id |
+| `BotShippingQueryArgumentResolver` | `ShippingQuery` | Shipping query |
+| `BotShippingPayloadArgumentResolver` | `@BotShippingPayload String` | Shipping query invoice payload |
+| `BotPreCheckoutQueryArgumentResolver` | `PreCheckoutQuery` | Pre-checkout query |
+| `BotPreCheckoutPayloadArgumentResolver` | `@BotPreCheckoutPayload String` | Pre-checkout invoice payload |
+| `BotPollArgumentResolver` | `Poll` | Poll update |
+| `BotPollAnswerArgumentResolver` | `PollAnswer` | Poll answer update |
+| `BotChatMemberUpdatedArgumentResolver` | `ChatMemberUpdated` | Chat member / my chat member update |
+| `BotChatJoinRequestArgumentResolver` | `ChatJoinRequest` | Chat join request |
+| `BotBusinessConnectionArgumentResolver` | `BusinessConnection` | Business connection update |
+| `BotBusinessMessagesDeletedArgumentResolver` | `BusinessMessagesDeleted` | Deleted business messages |
 | `BotMarkupContextArgumentResolver` | `BotMarkupContext` | Dynamic markup params — available **only** in `@BotMarkup` factory methods |
 | `BotLocaleArgumentResolver` *(core-i18n)* | `Locale` | User locale — requires `core-i18n` on classpath |
 
@@ -90,6 +128,9 @@ All 16 resolvers are registered automatically by `CoreAutoConfiguration`.
 `@BotCommandQueryParam` extracts the **second whitespace-separated token** from the command
 message text and converts it to the parameter type using Jackson's `ObjectMapper.convertValue`.
 Only **one** such parameter is supported per method — it is purely positional, not named.
+When the text has no second token the value is `null`; a **primitive** parameter (`int`,
+`boolean`, …) receives the type's default (`0` / `false`) instead (since 0.1.0), so that
+constraints such as `@Min` can report the missing value.
 
 ```java
 // Message text: "/search 42"
@@ -263,13 +304,17 @@ reads it back later in the same request lifecycle.
 
 ```java
 @Component
-@Order(BotFilterOrder.CONTEXT_SETTER + 10)
 public class TenantContextFilter implements BotFilter {
 
     private final TenantResolver tenantResolver;
 
     public TenantContextFilter(TenantResolver tenantResolver) {
         this.tenantResolver = tenantResolver;
+    }
+
+    @Override
+    public int getOrder() {
+        return BotFilterOrder.CONTEXT_SETTER + 10; // after Chat/User are resolved
     }
 
     @Override
@@ -390,8 +435,9 @@ is lost on restart and not distributed-safe.
 ### 6. Override a Built-in Resolver
 
 Register a `@Bean` with the same resolved type as a built-in resolver and give it a lower
-`@Order` value to run first. All beans registered as `@Bean` in a `@Configuration` class also
-override `@ConditionalOnMissingBean`-guarded beans of the same type.
+`@Order` value to run first. Alternatively, replace the built-in outright: each one is
+registered with `@ConditionalOnMissingBean(<its own class>)`, so a bean of that class (or a
+subclass, e.g. `extends BotUserArgumentResolver`) stops the built-in from being created.
 
 The example below replaces the built-in `BotUserArgumentResolver` with one that enriches
 `User` from a cache before returning it:
@@ -456,8 +502,7 @@ class AppUserArgumentResolverTest {
 
         var resolver = new AppUserArgumentResolver(repo);
 
-        User telegramUser = new User();
-        telegramUser.setId(42L);
+        User telegramUser = new User(42L, "Alice", false); // id, firstName, isBot
 
         BotRequest request = new BotRequest();
         request.setUser(telegramUser);

@@ -24,6 +24,11 @@ first-class support for this pattern via `@BotDynamicCallbackQuery`.
    the key, checks the payload's `type` field, and routes to the matching handler.
 4. **Handler receives the data** — `BotDynamicCallbackData` is injected as a method parameter.
 
+A callback that does not match — its key is unknown (e.g. removed or expired) or its payload
+type has no handler — falls through to the regular callback routing (`@BotCallbackQuery`,
+`@BotDefaultCallbackQuery`). Callbacks without `data` (game buttons send `game_short_name`
+instead) skip the dynamic lookup entirely since 0.1.0.
+
 ```
 Button callbackData = "a3f2b1c0-…"  (UUID key)
         ↓
@@ -38,7 +43,11 @@ BotDynamicCallbackData { type = "product_buy", data = { id: 42, currency: "USD" 
 
 ## `BotDynamicCallbackData`
 
-An immutable model with a **type** discriminator and a flexible `Map<String, Object>` payload.
+An immutable `record` (package `uz.osoncode.easygram.core.dynamiccallback`) with a **type**
+discriminator and a flexible `Map<String, Object>` payload. `type` must not be `null`; the map
+is copied and unmodifiable. Besides `put(key, value)`, the builder offers `data(Map)` to
+replace the whole map, and the record has both `type()` / `data()` and `getType()` /
+`getData()` accessors.
 
 ```java
 BotDynamicCallbackData payload = BotDynamicCallbackData.builder()
@@ -56,15 +65,22 @@ Long   id   = (Long) payload.getData().get("id"); // 42
 ## `BotDynamicCallbackQueryService`
 
 SPI interface for storing and retrieving payloads. The default in-memory implementation is
-registered automatically. Replace it with your own `@Bean` for Redis or database persistence.
+registered automatically (`@ConditionalOnMissingBean(BotDynamicCallbackQueryService.class)`).
+Replace it with your own `@Bean` for Redis or database persistence.
 
 ```java
 public interface BotDynamicCallbackQueryService {
-    BotDynamicCallbackData resolve(String callbackData);
+    BotDynamicCallbackData resolve(String callbackData);   // null when the key is unknown
     void store(String callbackData, BotDynamicCallbackData payload);
-    void remove(String callbackData);
+    void remove(String callbackData);                      // no-op when the key is unknown
 }
 ```
+
+:::note
+A store that serializes the payload (Redis, JDBC) may not return the same Java types you put
+in — a JSON round-trip turns `42L` into an `Integer`, for example. Read numeric values as
+`Number` (`((Number) data.getData().get("id")).longValue()`) when the store is not in-memory.
+:::
 
 ### Custom implementation (e.g., Redis)
 
@@ -107,9 +123,23 @@ public String onProductAction(BotDynamicCallbackData data) {
 }
 ```
 
+Unlike `@BotCallbackQuery()`, an empty `@BotDynamicCallbackQuery` is **not** a catch-all — it
+matches no payload type, so always list at least one type.
+
 ---
 
 ## Building dynamic buttons with `BotKeyboardFactory`
+
+`BotKeyboardFactory` lives in `core-i18n` and is only registered when
+`easygram.i18n.enabled: true` (see [i18n Setup](./i18n-setup.md)). Button labels are message
+keys resolved in the user's locale. Without i18n, store the payload yourself and use the key
+as plain callback data:
+
+```java
+String key = UUID.randomUUID().toString();
+dynamicService.store(key, BotDynamicCallbackData.builder().type("product_buy").put("id", productId).build());
+InlineKeyboardButton btn = InlineKeyboardButton.builder().text("Buy").callbackData(key).build();
+```
 
 ### Direct helper
 
@@ -120,7 +150,7 @@ public String onProductAction(BotDynamicCallbackData data) {
 InlineKeyboardButton btn = keyboardFactory.dynamicInlineButton(
     "btn.buy",
     BotDynamicCallbackData.builder().type("product_buy").put("id", productId).build(),
-    request
+    request    // or a Locale
 );
 ```
 

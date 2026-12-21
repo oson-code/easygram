@@ -2,7 +2,8 @@
 
 Comprehensive documentation for [Easygram](https://github.com/oson-code/easygram) — the
 annotation-driven Spring Boot framework for building Telegram bots. Built with
-[Docusaurus 2](https://docusaurus.io/).
+[Docusaurus 3](https://docusaurus.io/) and published at
+[easygram.osoncode.uz](https://easygram.osoncode.uz).
 
 ---
 
@@ -24,10 +25,11 @@ docker compose up
 
 Open [http://localhost:7006](http://localhost:7006).
 
-Changes to any file under `docs/` are reflected immediately thanks to the bind-mounted
-source volumes and Docusaurus's hot-reload. `node_modules` is baked into the Docker image
-during `docker compose build` and reused on every subsequent start — no `npm install` on
-container startup.
+Changes to the bind-mounted sources (`docs/`, `blog/`, `src/`, `static/`,
+`versioned_docs/`, `versioned_sidebars/`, `docusaurus.config.js`, `sidebars.js`,
+`versions.json`) are reflected immediately thanks to Docusaurus's hot-reload.
+`node_modules` is baked into the Docker image during `docker compose build` and reused on
+every subsequent start — no `npm install` on container startup.
 
 ### Production build
 
@@ -36,7 +38,9 @@ cd docs/
 docker compose --profile production up doc-prod
 ```
 
-The static site is served on port 7006. Serve it with any static file host.
+The site is built inside the container (into `/tmp/docbuild`) and served on port 7006 with
+`docusaurus serve`. To get the static files for another host, run `npm run build` (output in
+`build/`).
 
 ### Stop the server
 
@@ -55,8 +59,8 @@ The `docker-compose.yml` in this directory defines two services:
 | `doc` | *(default)* | Development server with hot-reload on port 7006 |
 | `doc-prod` | `production` | Production build and serve on port 7006 |
 
-Both services build from the local `Dockerfile`, which bakes `node_modules` into the image
-layer. `npm install` only runs during `docker compose build` — not on every container start.
+Both services build from the local `Dockerfile` (Node 20), which bakes `node_modules` into the
+image layer. `npm ci` only runs during `docker compose build` — not on every container start.
 
 ---
 
@@ -68,8 +72,10 @@ docs/
     intro.md # What is Easygram?
     architecture.md # System design and module structure
     quick-start.md # Build your first bot in 5 minutes
-    api-reference.md # All annotations, interfaces, models
+    api-reference.md # All annotations, interfaces, models, configuration properties
     faq.md # Frequently asked questions
+    contributing.md # How to contribute
+    whatsnew-*.md # What's new in each release
    
     core-concepts/ # 6 core-concept guides
        handlers.md # All handler annotations and routing tiers
@@ -85,33 +91,49 @@ docs/
        kafka-consumer-guide.md # Kafka consumer transport
        rabbitmq-consumer-guide.md # RabbitMQ consumer transport
    
-    advanced/ # 7 advanced topics
+    advanced/ # 11 advanced topics
+       markup-system.md # @BotMarkup keyboards and the markup registry
        custom-filters.md # BotFilter — auth, rate-limiting, logging
        custom-argument-resolvers.md # BotArgumentResolver extension
        custom-return-handlers.md # BotReturnTypeHandler extension
+       bot-reply-action.md # BotReplyAction SPI
+       validation.md # Bean Validation on handler parameters
        i18n-setup.md # Internationalization with core-i18n
        chat-state-backends.md # Redis, JDBC, custom state backends
        broker-publishing.md # Kafka/RabbitMQ update forwarding
        observability.md # Micrometer, Prometheus, tracing
+       dynamic-callback-query.md # Dynamic callback queries
    
-    examples/ # 4 runnable examples
+    examples/ # 6 runnable examples
         echo-bot.md # Minimal echo bot (long-polling)
         registration-wizard.md # Multi-step state machine
+        i18n-registration-bot.md # Localized registration wizard
         kafka-producer-bot.md # Updates forwarded to Kafka
+        producer-bot.md # Docker-ready producer (Kafka / RabbitMQ)
         webhook-bot.md # HTTPS webhook transport
+   
+    migration/ # Upgrade guides between releases
 
+ versioned_docs/ # Snapshots of older releases (one folder per version)
+ versioned_sidebars/ # Sidebars of those snapshots
+ versions.json # Released versions shown in the version dropdown
  blog/ # Release notes and announcements
  src/
     components/ # React components (HomepageFeatures)
     css/ # Custom CSS (branding, colors)
     pages/ # Custom pages (landing page index.js)
+    theme/ # Swizzled theme components (DocSidebarItem)
  static/ # Static assets (images, favicons)
- docusaurus.config.js # Site configuration (title, navbar, footer)
+ docusaurus.config.js # Site configuration (title, navbar, footer, versions)
  sidebars.js # Navigation sidebar structure
  package.json # Node dependencies and scripts
+ Dockerfile # Node image with node_modules baked in
  docker-compose.yml # Docker setup (dev + prod)
  README.md # This file
 ```
+
+`ARCHITECTURE.md`, `CONFIGURATION.md`, `EXTENSION_GUIDE.md`, `OBSERVABILITY.md` and
+`MIGRATION.md` in this directory are standalone Markdown notes; they are not part of the site.
 
 ---
 
@@ -198,14 +220,15 @@ Edit here to change branding or add new navbar items.
 ### sidebars.js
 
 Navigation structure. Add new pages by inserting the doc `id` into the appropriate `items`
-array. The sidebar is divided into six categories:
+array. The sidebar is divided into seven categories:
 
 1. **Getting Started** — intro, architecture, quick-start
 2. **Core Concepts** — handlers, filters, parameter-injection, chat-state, return-types, exception-handling
 3. **Transports** — long-polling-guide, webhook-guide, kafka-consumer-guide, rabbitmq-consumer-guide
-4. **Advanced** — custom-filters, custom-argument-resolvers, custom-return-handlers, i18n-setup, chat-state-backends, broker-publishing, observability
-5. **Examples** — echo-bot, registration-wizard, kafka-producer-bot, webhook-bot
-6. **Reference** — api-reference, faq
+4. **Advanced** — markup-system, custom-filters, custom-argument-resolvers, custom-return-handlers, bot-reply-action, validation, i18n-setup, chat-state-backends, broker-publishing, observability, dynamic-callback-query
+5. **Examples** — echo-bot, registration-wizard, i18n-registration-bot, kafka-producer-bot, producer-bot, webhook-bot
+6. **Reference** — api-reference, faq, contributing
+7. **Migration** — the "What's New" pages and the version-to-version migration guides
 
 ---
 
@@ -214,16 +237,18 @@ array. The sidebar is divided into six categories:
 When releasing a new framework version:
 
 ```bash
-# Inside the container (or with local Node.js):
-npx docusaurus docs:version 0.0.2
+# Inside the container (or with local Node.js) — snapshot the release the current docs describe:
+npx docusaurus docs:version 0.1.0
 ```
 
 This creates:
-- `versioned_docs/version-0.0.2/`
-- `versioned_sidebars/version-0.0.2-sidebars.json`
+- `versioned_docs/version-0.1.0/`
+- `versioned_sidebars/version-0.1.0-sidebars.json`
 - Updates `versions.json`
 
-Users can then switch versions via the dropdown in the navbar.
+Then, in `docusaurus.config.js`, set the label of the `current` docs version to the next
+release, and check that the sitemap `ignorePatterns` still exclude the archived versions.
+Users can switch versions via the dropdown in the navbar.
 
 ---
 
@@ -235,8 +260,8 @@ Edit `src/css/custom.css`:
 
 ```css
 :root {
-  --ifm-color-primary: #5e7ce0;
-  --ifm-color-primary-dark: #4a6cc8;
+  --ifm-color-primary: #2a2a2a;
+  --ifm-color-primary-dark: #1f1f1f;
   /* ... more color variables */
 }
 ```
@@ -249,13 +274,15 @@ Edit `docusaurus.config.js`:
 navbar: {
   title: 'Easygram',
   items: [
-    { label: 'Docs', type: 'docSidebar', sidebarId: 'tutorialSidebar' },
-    { label: 'GitHub', href: 'https://github.com/oson-code/easygram', position: 'right' }
+    { type: 'docsVersionDropdown', position: 'right' },
+    { type: 'docSidebar', sidebarId: 'tutorialSidebar', position: 'left', label: 'Docs' },
+    { to: '/blog', label: 'Blog', position: 'left' },
+    { href: 'https://github.com/oson-code/easygram', label: 'GitHub', position: 'right' }
   ]
 },
 footer: {
   links: [ ... ],
-  copyright: 'Copyright 2026 Easygram Contributors'
+  copyright: `Copyright ${new Date().getFullYear()} OSONCODE. MIT License.`
 }
 ```
 
@@ -266,16 +293,19 @@ footer: {
 ### Static hosting (Netlify, Vercel, Cloudflare Pages)
 
 ```bash
-# Build with Docker
+# With Node.js locally (or inside the container): static files are written to build/
+npm ci
+npm run build
+
+# Or preview the production build with Docker on port 7006
 docker compose build
 docker compose --profile production up doc-prod
-
-# The built site is served on port 7006; copy static output or point your host there
 ```
 
 ### GitHub Pages
 
-Update `docusaurus.config.js`:
+The site is configured for `https://easygram.osoncode.uz` (`url`) with `baseUrl: '/'`. To
+publish it on GitHub Pages instead, update `docusaurus.config.js`:
 ```javascript
 url: 'https://oson-code.github.io',
 baseUrl: '/easygram/',
@@ -307,7 +337,7 @@ docker compose up
 ### node_modules missing or stale (dependencies changed)
 
 ```bash
-docker compose build   # rebuilds image with fresh npm install
+docker compose build   # rebuilds the image with a fresh npm ci
 docker compose up
 ```
 

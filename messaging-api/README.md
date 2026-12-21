@@ -27,7 +27,7 @@
 <dependency>
     <groupId>uz.osoncode.easygram</groupId>
     <artifactId>messaging-api</artifactId>
-    <version>0.0.5</version>
+    <version>0.1.0</version>
 </dependency>
 ```
 
@@ -47,7 +47,11 @@ Kafka and RabbitMQ are declared `optional` — add only the broker(s) you use:
 </dependency>
 ```
 
-`spring-boot-starter` already includes `messaging-api` with all optional deps available transitively.
+`spring-boot-starter` already includes `messaging-api`, but optional dependencies are not
+transitive: add `spring-kafka` and/or `spring-boot-starter-amqp` yourself in that case too.
+Without the broker library the producer or consumer is simply not created — a consumer transport
+then fails at startup, and a configured `producer.type` logs a warning that updates are not
+forwarded.
 
 ---
 
@@ -63,6 +67,11 @@ Kafka and RabbitMQ are declared `optional` — add only the broker(s) you use:
 | `RabbitMessagingAutoConfiguration` | `messaging.rabbit.autoconfigure` | Auto-configures RabbitMQ producer |
 | `KafkaConsumerAutoConfiguration` | `messaging.kafka.consumer.autoconfigure` | Activates Kafka consumer transport |
 | `RabbitConsumerAutoConfiguration` | `messaging.rabbit.consumer.autoconfigure` | Activates RabbitMQ consumer transport |
+| `Easygram*Provider` | `messaging.kafka.provider`, `messaging.rabbit.provider` | Override hooks: `EasygramKafkaProducerFactoryProvider`, `EasygramKafkaTemplateProvider`, `EasygramKafkaConsumerFactoryProvider`, `EasygramRabbitConnectionFactoryProvider`, `EasygramRabbitTemplateProvider` (defaults wrap Spring Boot's `ProducerFactory` / `ConsumerFactory` / `ConnectionFactory`) |
+
+All packages are under `uz.osoncode.easygram`. Every bean is `@ConditionalOnMissingBean`; the
+listener containers are registered as `botKafkaListenerContainer` and
+`botRabbitListenerContainer`.
 
 ---
 
@@ -97,6 +106,27 @@ easygram:
       create-if-absent: true
 ```
 
+| Property | Default | Description |
+|---|---|---|
+| `easygram.messaging.producer.type` | — | `KAFKA` or `RABBIT`; setting it turns publishing on |
+| `easygram.messaging.forward-only` | `false` | Publish only — skip local handlers (see [Forward-Only Mode](#forward-only-mode)) |
+| `easygram.messaging.fail-on-publish-error` | `false` | Rethrow a publish failure instead of logging it at `ERROR` and continuing |
+| `easygram.messaging.kafka.topic` | `easygram-updates` | Topic to publish to / consume from |
+| `easygram.messaging.kafka.group-id` | `easygram-bot` | Consumer group id (consumer only; set on the listener container, so it wins over `spring.kafka.consumer.group-id`) |
+| `easygram.messaging.kafka.create-if-absent` | `true` | Declare the topic (`NewTopic`) on startup |
+| `easygram.messaging.kafka.partitions` | `1` | Partitions of the declared topic |
+| `easygram.messaging.kafka.replication-factor` | `1` | Replication factor of the declared topic (a value below 2 logs a warning on the producer) |
+| `easygram.messaging.rabbit.exchange` | `easygram-exchange` | Topic exchange to publish to / bind the queue to |
+| `easygram.messaging.rabbit.queue` | `easygram-updates` | Durable queue to consume from |
+| `easygram.messaging.rabbit.routing-key` | `easygram.updates` | Routing key for publishing and for the binding |
+| `easygram.messaging.rabbit.create-if-absent` | `true` | Declare the exchange, queue and binding on startup |
+
+Connection settings come from the standard `spring.kafka.*` and `spring.rabbitmq.*` properties.
+
+When a Micrometer `ObservationRegistry` bean is present, observation is enabled on the
+`KafkaTemplate` / `RabbitTemplate` and on both listener containers, so the trace started by the
+producer bot continues in the consumer bot.
+
 ---
 
 ## Publisher SPI
@@ -109,6 +139,11 @@ public interface BotUpdatePublisher {
     void publish(Update update);
 }
 ```
+
+The filter is registered whenever a `BotUpdatePublisher` bean exists, except when
+`easygram.update.transport` is `KAFKA_CONSUMER` or `RABBIT_CONSUMER` — a consumer never
+re-publishes the updates it consumes. A publish failure is logged at `ERROR` and processing
+continues, unless `fail-on-publish-error: true`, in which case it is rethrown to the transport.
 
 ---
 
@@ -189,6 +224,10 @@ spring:
       value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
 ```
 
+Each record is processed on the listener thread. When processing throws — including a Telegram
+429 or 5xx while sending the reply — the exception is rethrown and the offset is not committed,
+so the container's error handler retries the record.
+
 ---
 
 ## RabbitMQ Consumer Transport
@@ -210,6 +249,13 @@ spring:
   rabbitmq:
     host: ${RABBIT_HOST:localhost}
 ```
+
+Each message is processed on the listener thread. When processing throws, the message is
+rejected **without requeue** (`AmqpRejectAndDontRequeueException`): it is dropped, or routed to a
+dead-letter exchange if the queue has one — it never loops back into the queue. To keep failed
+updates, give the queue a dead-letter exchange: a RabbitMQ policy, or your own `Queue` bean named
+`rabbitConsumerQueue` (it replaces the default declaration) with an `x-dead-letter-exchange`
+argument.
 
 ---
 
@@ -245,7 +291,9 @@ public class MyCustomPublisher implements BotUpdatePublisher {
 ```
 
 Because `KafkaBotUpdatePublisher` and `RabbitBotUpdatePublisher` are both `@ConditionalOnMissingBean`,
-your custom bean takes precedence automatically.
+your custom bean takes precedence automatically. A custom publisher needs no
+`easygram.messaging.producer.type`: any `BotUpdatePublisher` bean activates
+`BotUpdatePublishingFilter` (see `samples/linkedlist-bot`).
 
 ---
 

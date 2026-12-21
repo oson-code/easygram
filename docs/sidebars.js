@@ -39,11 +39,7 @@ module.exports = {
         'advanced/custom-filters',
         'advanced/custom-argument-resolvers',
         'advanced/custom-return-handlers',
-        {
-          type: 'doc',
-          id: 'advanced/bot-reply-action',
-          customProps: { badge: 'new' },
-        },
+        'advanced/bot-reply-action',
         'advanced/validation',
         'advanced/i18n-setup',
         'advanced/chat-state-backends',
@@ -79,15 +75,21 @@ module.exports = {
       items: [
         {
           type: 'doc',
+          id: 'whatsnew-0.1.0',
+          label: "What's New in 0.1.0",
+          customProps: { badge: 'new' },
+        },
+        {
+          type: 'doc',
           id: 'whatsnew-0.0.7',
           label: "What's New in 0.0.7",
-          customProps: { badge: 'new' },
         },
         {
           type: 'doc',
           id: 'whatsnew-0.0.6',
           label: "What's New in 0.0.6",
         },
+        'migration/0.0.7-to-0.1.0',
         'migration/0.0.6-to-0.0.7',
         'migration/0.0.5-to-0.0.6',
         'migration/0.0.4-to-0.0.5',

@@ -12,7 +12,7 @@ carry these keys automatically.
 | Key | Type | Description |
 |-----|------|-------------|
 | `bot.update.id` | String (integer) | Telegram update ID |
-| `bot.transport` | String (enum name) | Active transport: `LONG_POLLING`, `WEBHOOK`, `KAFKA_CONSUMER`, `RABBIT_CONSUMER` |
+| `bot.transport` | String (enum name) | Active transport: `LONG_POLLING`, `WEBHOOK`, `KAFKA_CONSUMER`, `RABBIT_CONSUMER`, `NONE` |
 | `bot.user.id` | String (long) | Telegram user ID (set after `BotContextSetterFilter`) |
 | `bot.chat.id` | String (long) | Telegram chat ID (set after `BotContextSetterFilter`) |
 
@@ -44,8 +44,8 @@ Keys are always cleared in `finally` at the end of filter chain execution.
 
 | Level | What you see |
 |-------|-------------|
-| `ERROR` | Processing failures, publish failures, unhandled exceptions |
-| `WARN` | No handler matched for update; no argument resolver found for a parameter |
+| `ERROR` | Processing failures, publish failures, unhandled exceptions (including a parameter no argument resolver supports) |
+| `WARN` | No handler matched for update; ambiguous dispatch (two equally ranked handlers); webhook without a secret token; rejected webhook requests (wrong secret, body too large) |
 | `INFO` | Bot startup: handler count, markup count, transport type |
 | `DEBUG` | Handler matched per update; chat state transitions; markup applied; per-controller registration |
 | `TRACE` | Per-parameter argument resolution; method invocation entry/exit; return type dispatch |
@@ -72,14 +72,29 @@ logging:
 
 ## Micrometer Metrics
 
-`core-observability` provides a `BotObservabilityFilter` that records metrics via
-Micrometer for every processed update. The following metrics are emitted:
+`core-observability` provides a `BotObservabilityFilter` that wraps every processed update in a
+Micrometer `Observation` named `easygram.update`. It is registered when an `ObservationRegistry`
+bean exists (e.g. from `spring-boot-starter-actuator`). `core-observability` is optional in
+`spring-boot-starter`, so declare it explicitly. The following metrics are emitted:
 
 | Metric | Type | Tags | Description |
 |--------|------|------|-------------|
-| `easygram.update.processed` | Counter | `transport`, `update_type` | Total updates processed |
-| `easygram.update.errors` | Counter | `transport`, `exception` | Total processing errors |
-| `easygram.update.duration` | Timer | `transport`, `update_type` | Processing time per update |
+| `easygram.update` | Timer | `update.type`, `transport.type`, `error` | Count, processing time and failures per update (Prometheus: `easygram_update_seconds_count` / `_sum` / `_max`) |
+| `easygram.handler.errors` | Counter | `exception` (simple class name) | Failed updates, whether or not an `@BotExceptionHandler` handled the exception (Prometheus: `easygram_handler_errors_total`); needs a `MeterRegistry` bean |
+
+`user.id` and `chat.id` are added to spans only (high cardinality), never to metric tags.
+Add `management.metrics.distribution.percentiles-histogram.easygram.update: true` for
+`histogram_quantile()` latency panels.
+
+### Tracing
+
+With a tracing bridge on the classpath (`micrometer-tracing-bridge-otel` or
+`micrometer-tracing-bridge-brave`) every update becomes an `easygram.update` span. The
+observation is current while the rest of the chain runs, so spans created while the update is
+processed (broker publishes, instrumented code in handlers) become its children and log lines
+carry `traceId` / `spanId` in the MDC. The Kafka and RabbitMQ
+templates and listener containers of `messaging-api` have observation enabled, so a trace
+continues from a producer bot to its consumer bot.
 
 ### Chat State Metrics
 
@@ -95,21 +110,27 @@ service is wired by `ChatStateAutoConfiguration` only when Micrometer is on the 
 | `easygram.chatstate.clear` | Counter | — | State removals |
 
 These counters are useful for tracking conversation funnel depth and identifying stuck
-chat sessions. Use them in dashboards alongside the per-update `easygram.update.duration`
+chat sessions. Use them in dashboards alongside the per-update `easygram.update`
 timer to correlate processing time with state-machine activity.
 
-### Spring Boot Actuator endpoint
+### Spring Boot Actuator: health and info
 
-A custom `/actuator/telegram-bot` endpoint is registered when `core-observability` is
-on the classpath. It reports the transport type, handler count, and basic health status.
+`core-observability` adds no custom endpoint. With `spring-boot-actuator` on the classpath and a
+transport `Bot` bean in the context, it contributes to the standard endpoints:
 
-Enable it in `application.yml`:
+- `BotHealthIndicator` — health component `bot`: `UP` with `id`, `username`, `firstName` and
+  `transport` once `getMe` succeeded, `UNKNOWN` while the bot is still starting.
+- `BotInfoContributor` — the same details under the `easygram` key of `/actuator/info`.
+
 ```yaml
 management:
   endpoints:
     web:
       exposure:
-        include: health, info, telegram-bot
+        include: health, info, prometheus
+  endpoint:
+    health:
+      show-details: always
 ```
 
 ---

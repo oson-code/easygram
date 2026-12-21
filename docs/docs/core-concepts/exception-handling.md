@@ -28,6 +28,12 @@ public String handleDatabaseError(SQLException e) {
 
 Scope: The containing `@BotController` class only.
 
+The `value` is required and may list several types —
+`@BotExceptionHandler({IllegalArgumentException.class, IllegalStateException.class})`. Method
+parameters are resolved like those of a regular handler (`User`, `Chat`, `Update`, …); a
+parameter of type `Throwable` (or a subclass) receives the exception being handled. The return
+value is sent like a regular handler's (`String`, `PlainReply`, `BotApiMethod<?>`, …).
+
 ## Multiple Exception Handlers
 
 ```java
@@ -101,9 +107,24 @@ public class AuthHandler { ... }
    receives the matched cause
 6. Default error handling (logs the unhandled exception and rethrows it to the transport)
 
-A `@BotExceptionHandler` inside a `@BotController` only handles exceptions thrown by that
-controller's own handler methods. Exceptions thrown elsewhere (another controller, a filter)
-go to `@BotControllerAdvice` handlers.
+Exception handlers run once per exception (since 0.1.0; before, an exception could be routed
+again by every filter on its way out). A failure to send a reply to Telegram is raised by
+`BotApiMethodsSenderFilter` after the replies were sent, so a reply returned by the handler that
+catches it is not delivered — use an injected `TelegramClient` there (see
+[Filter Pipeline](filters.md)).
+
+A `@BotExceptionHandler` inside a `@BotController` only handles exceptions raised while that
+controller handled the update (since 0.1.0) — thrown by its handler methods, while processing
+their return value, or by a filter after the handler ran. Exceptions from another controller, or
+raised before any controller was chosen (a filter's pre-processing, "No handler found for
+update"), go to `@BotControllerAdvice` handlers only.
+
+`@BotControllerAdvice` scoping by `basePackages` matches by package prefix. When several of
+`basePackages`, `assignableTypes` and `annotations` are set, a controller matching any one of
+them is in scope.
+
+If an exception handler itself throws, the secondary failure is logged as a warning and the
+original exception is treated as unhandled (step 6).
 
 ## @BotChatState on Exception Handlers
 
@@ -145,15 +166,18 @@ public class RegistrationBot {
         return "Please enter a valid email address.";
     }
 
-    // No @BotChatState — catches any remaining IllegalArgumentException in any state
-    @BotExceptionHandler(IllegalArgumentException.class)
-    public String handleGenericValidation(IllegalArgumentException e) {
-        return "Invalid input: " + e.getMessage();
+    // No @BotChatState — catches any other runtime error in any state
+    @BotExceptionHandler(RuntimeException.class)
+    public String handleGenericError(RuntimeException e) {
+        return "Something went wrong: " + e.getMessage();
     }
 }
 ```
 
-State-specific handlers are evaluated before state-agnostic ones, so the most specific match always wins.
+The state-restricted handlers win in their states because `IllegalArgumentException` is more
+specific than `RuntimeException`. The chat state itself does not affect the order: two matching
+handlers for the same exception type in the same group are tried in registration order. Don't
+declare a state-restricted and an unrestricted handler for the same exception type.
 
 ### Class-level state restriction
 
@@ -184,6 +208,12 @@ public class PaymentController {
 }
 ```
 
+:::note
+Exception handlers do not change the chat state: `@BotForwardChatState` and `@BotClearChatState`
+on an `@BotExceptionHandler` method are not applied. Inject `BotChatStateService` to change the
+state from an exception handler.
+:::
+
 ## Example: Complete Error Handling
 
 ```java
@@ -194,7 +224,7 @@ public class OrderBot {
     private OrderService orderService;
     
     @BotCommand("/order")
-    public String placeOrder(@BotCommandQueryParam("id") String orderId) {
+    public String placeOrder(@BotCommandQueryParam String orderId) {  // "/order 42" → "42"
         Order order = orderService.getOrder(orderId);  // May throw OrderNotFoundException
         return "Order: " + order.getName() + ", Price: $" + order.getPrice();
     }
@@ -363,7 +393,7 @@ public class FlowMarkups {
     @BotChatState("AWAITING_PAYMENT")
     public ReplyKeyboard paymentRetryKeyboard() {
         return ReplyKeyboardMarkup.builder()
-                .keyboardRow(List.of(new KeyboardButton("Retry payment")))
+                .keyboardRow(new KeyboardRow("Retry payment"))
                 .build();
     }
 }

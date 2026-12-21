@@ -16,9 +16,19 @@ Webhook transport lets Telegram **push** updates to your bot via HTTPS POST requ
 3. Your bot processes the update synchronously and returns HTTP 200
 4. No polling — Telegram delivers updates immediately
 
+The endpoint answers with these status codes:
+
+| Status | When |
+|---|---|
+| `200 OK` | The update was processed, or its JSON could not be parsed (logged; Telegram does not retry) |
+| `401 Unauthorized` | A `secret-token` is configured and the `X-Telegram-Bot-Api-Secret-Token` header is missing or wrong |
+| `413 Payload Too Large` | The body is larger than `max-body-bytes` |
+| `500 Internal Server Error` | Processing threw an exception that no `@BotExceptionHandler` handled — Telegram redelivers the update |
+
 ## Dependencies
 
-Webhook requires `spring-web` (included in `spring-boot-starter-web`) in addition to the Easygram starter:
+The `webhook` module, and with it `spring-boot-starter-web`, is already part of the Easygram
+starter, so no extra dependency is needed:
 
 ```xml
 <dependency>
@@ -26,11 +36,10 @@ Webhook requires `spring-web` (included in `spring-boot-starter-web`) in additio
     <artifactId>spring-boot-starter</artifactId>
     <version>0.1.0</version>
 </dependency>
-<dependency>
-    <groupId>org.springframework.boot</groupId>
-    <artifactId>spring-boot-starter-web</artifactId>
-</dependency>
 ```
+
+Without the starter, declare `uz.osoncode.easygram:webhook:0.1.0`, which brings
+`spring-boot-starter-web` transitively.
 
 ## Configuration
 
@@ -65,7 +74,7 @@ easygram.update.webhook.secret-token=${WEBHOOK_SECRET}
 | `easygram.update.transport` | **Yes** | — | Must be `WEBHOOK` |
 | `easygram.update.webhook.url` | **Yes** | — | Public HTTPS URL Telegram delivers updates to |
 | `easygram.update.webhook.path` | No | `/webhook` | Local HTTP endpoint path that receives the POST |
-| `easygram.update.webhook.secret-token` | No | — | Validates the `X-Telegram-Bot-Api-Secret-Token` header |
+| `easygram.update.webhook.secret-token` | No | — | Validates the `X-Telegram-Bot-Api-Secret-Token` header; a blank value counts as not set |
 | `easygram.update.webhook.require-secret-token` | No | `false` | Fail at startup if `secret-token` is absent or blank |
 | `easygram.update.webhook.max-body-bytes` | No | `1048576` | Reject requests larger than this byte limit with HTTP 413 (1 MiB by default) |
 | `easygram.update.webhook.max-connections` | No | `40` | Max simultaneous Telegram connections (1–100) |
@@ -78,7 +87,12 @@ easygram.update.webhook.secret-token=${WEBHOOK_SECRET}
 
 Telegram supports a `secret_token` parameter on `setWebhook`. When set, every webhook POST
 carries an `X-Telegram-Bot-Api-Secret-Token` header that you can validate. Easygram handles
-this automatically when `secret-token` is configured.
+this automatically when `secret-token` is configured: it sends the token with `setWebhook` and
+answers **401 Unauthorized** to any request whose header is missing or different, before reading
+the request body. The comparison runs in constant time.
+
+A blank `secret-token` (for example an unset environment variable) is treated as not configured:
+it is not sent to `setWebhook`, requests are not checked, and a warning is logged at startup.
 
 **Fail-fast validation (0.0.7+):** Set `require-secret-token: true` to ensure the application
 cannot start without a configured secret token. This prevents a misconfigured deployment from
@@ -96,8 +110,8 @@ easygram:
 If `require-secret-token: true` is set but `secret-token` is blank or absent, you'll see:
 
 ```
-BeanCreationException: requireSecretToken is true but no secret-token is configured.
-Set easygram.update.webhook.secret-token or disable requireSecretToken.
+BeanCreationException: easygram.update.webhook.require-secret-token is true but secret-token is blank.
+Set easygram.update.webhook.secret-token to a non-blank value or disable the check.
 ```
 
 ### Body size limit
@@ -112,17 +126,13 @@ easygram:
       max-body-bytes: 5242880   # 5 MB
 ```
 
-Requests exceeding the limit are rejected with **HTTP 413 Request Entity Too Large** before
-any deserialization occurs. Telegram's actual update payloads are well under 1 MB; a limit of
-1–10 MB is reasonable for most bots.
+Requests exceeding the limit are rejected with **HTTP 413 Payload Too Large** and an empty body,
+without buffering the payload: a declared `Content-Length` above the limit is rejected up front,
+and otherwise at most `max-body-bytes + 1` bytes are read. Both checks run after the secret-token
+check. Telegram's actual update payloads are well under 1 MB; a limit of 1–10 MB is reasonable for
+most bots.
 
-```
-HTTP/1.1 413 Request Entity Too Large
-Content-Type: text/plain
-Request body exceeds the configured limit
-```
-
-
+## HTTPS Setup
 
 ### Option 1: Reverse Proxy with Let's Encrypt (Recommended)
 
@@ -180,8 +190,10 @@ public class WebhookBotApp {
     }
 }
 
+// Don't name the controller "WebhookBot": its bean name would clash with the
+// framework's webhookBot bean and the context would fail to start.
 @BotController
-public class WebhookBot {
+public class WebhookBotController {
 
     @BotCommand("/start")
     public String onStart(User user) {
@@ -228,11 +240,12 @@ jprq http 8080
 # Outputs: https://<subdomain>.jprq.app
 ```
 
-Run your bot using the tunnel URL as Spring property names:
+Run your bot with the tunnel URL. Shell variable names cannot contain dots, so use the
+upper-case environment-variable form that Spring Boot maps to the property names:
 
 ```bash
-easygram.update.transport=WEBHOOK \
-easygram.update.webhook.url=https://<subdomain>.jprq.app/webhook \
+EASYGRAM_UPDATE_TRANSPORT=WEBHOOK \
+EASYGRAM_UPDATE_WEBHOOK_URL=https://<subdomain>.jprq.app/webhook \
 mvn spring-boot:run
 ```
 
@@ -245,8 +258,8 @@ ngrok http 8080
 ```
 
 ```bash
-easygram.update.transport=WEBHOOK \
-easygram.update.webhook.url=https://abc123.ngrok.io/webhook \
+EASYGRAM_UPDATE_TRANSPORT=WEBHOOK \
+EASYGRAM_UPDATE_WEBHOOK_URL=https://abc123.ngrok.io/webhook \
 mvn spring-boot:run
 ```
 
@@ -254,11 +267,11 @@ mvn spring-boot:run
 
 **Dockerfile:**
 ```dockerfile
-FROM eclipse-temurin:17-jdk-alpine AS build
+FROM maven:3.9-eclipse-temurin-17 AS build
 WORKDIR /build
 COPY pom.xml .
 COPY src ./src
-RUN mvn -q install -DskipTests
+RUN mvn -q package -DskipTests
 
 FROM eclipse-temurin:17-jre-alpine
 RUN addgroup -S bot && adduser -S bot -G bot
@@ -288,8 +301,8 @@ services:
       - "443:443"
       - "80:80"
     volumes:
-      - ./nginx.conf:/etc/nginx/nginx.conf:ro
-      - ./certs:/etc/nginx/certs:ro
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro   # the server block shown above
+      - /etc/letsencrypt:/etc/letsencrypt:ro             # certificates referenced by nginx.conf
     depends_on:
       - bot
     networks:
@@ -319,9 +332,10 @@ networks:
 - [ ] DNS record pointing domain to your server IP
 - [ ] Firewall allows inbound port 443
 - [ ] Bot token and webhook secret in environment variables (not committed to source)
-- [ ] `easygram.update.webhook.unregister-on-shutdown: true` during zero-downtime deploys
-- [ ] Monitoring and alerting configured (Spring Actuator + your metrics platform)
-- [ ] Log aggregation with MDC fields: `bot.update.id`, `bot.chat.id`, `bot.user.id`
+- [ ] `secret-token` set, and `require-secret-token: true` so a missing secret fails the startup
+- [ ] Keep `easygram.update.webhook.unregister-on-shutdown: false` for rolling or zero-downtime deploys — an old instance that shuts down would otherwise delete the webhook the new instance just registered
+- [ ] Monitoring and alerting configured (Spring Actuator + your metrics platform; declare `core-observability`, which the starter does not include by default)
+- [ ] Log aggregation with MDC fields: `bot.update.id`, `bot.transport`, `bot.chat.id`, `bot.user.id`
 - [ ] Rate limiting / DDoS protection at the reverse proxy level
 
 ---

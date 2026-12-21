@@ -35,9 +35,10 @@ context. If no `Validator` is configured, the step is silently skipped.
 
 ## Enabling validation
 
-`spring-boot-starter-validation` is a **transitive dependency** of most Easygram transport
-modules (`longpolling`, `webhook`, `messaging-kafka-consumer`, etc.). In practice you rarely
-need to declare it explicitly. If your project only uses `core-api` you can add it manually:
+`spring-boot-starter-validation` is a compile dependency of the `core` module, so it arrives
+transitively with every module built on it (`longpolling`, `webhook`, `messaging-api`,
+`spring-boot-starter`). In practice you rarely need to declare it explicitly. If it has been
+excluded from your build you can add it back manually:
 
 ```xml
 <dependency>
@@ -57,7 +58,7 @@ constraint annotations:
 | Resolver | Annotation | Example |
 |---|---|---|
 | Text message body | `@BotTextValue` | `@NotBlank @Size(max=200) String text` |
-| Command query param | `@BotCommandQueryParam` | `@Min(1) @Max(100) int page` |
+| Command query param | `@BotCommandQueryParam` | `@Min(1) @Max(100) int page` (a missing value arrives as `0` for primitives since 0.1.0, so `@Min(1)` reports it) |
 | Callback query data | `@BotCallbackQueryData` | `@NotBlank String data` |
 | Full command string | `@BotCommandValue` | `@Pattern(regexp="^/\\w+") String cmd` |
 
@@ -70,12 +71,17 @@ typically constrained — use `@Valid` on your own POJO parameters instead.
 @BotController
 public class SearchController {
 
+    // "/search phone" — @BotCommandQueryParam is the second whitespace-separated token
     @BotCommand("/search")
-    public String search(
-            @BotCommandQueryParam("q") @NotBlank @Size(min = 2, max = 100) String query,
-            @BotCommandQueryParam("page") @Min(1) int page) {
-        // Only reached when query is non-blank, between 2-100 chars, and page >= 1
-        return "Searching for: " + query + " (page " + page + ")";
+    public String search(@BotCommandQueryParam @NotBlank @Size(min = 2, max = 100) String query) {
+        // Only reached when query is non-blank and between 2-100 chars
+        return "Searching for: " + query;
+    }
+
+    // "/page 3" — "/page" alone resolves the primitive to 0, which @Min(1) rejects
+    @BotCommand("/page")
+    public String page(@BotCommandQueryParam @Min(1) int page) {
+        return "Showing page " + page;
     }
 
     @BotExceptionHandler(ConstraintViolationException.class)
@@ -89,9 +95,12 @@ public class SearchController {
 ```
 
 :::tip Exception handler scope
-`@BotExceptionHandler` methods are scoped per controller — the handler above only catches
-violations thrown by methods in `SearchController`. Place a shared handler in a dedicated
-`@BotController` class if you want to cover all controllers from one place.
+`@BotExceptionHandler` methods declared in a `@BotController` are scoped to that controller —
+the handler above only catches violations thrown while `SearchController` handled the update
+(enforced since 0.1.0; earlier versions also caught other controllers' exceptions). To cover
+all controllers from one place, put the handler in a `@BotControllerAdvice` class; a
+controller-local handler always wins over an advice handler. See
+[Exception Handling](../core-concepts/exception-handling.md).
 :::
 
 ## Common constraints
@@ -165,7 +174,7 @@ public class TelegramUsernameValidator
 
 // 3. Usage on a handler parameter
 @BotCommand("/lookup")
-public String lookup(@BotCommandQueryParam("username") @TelegramUsername String username) {
+public String lookup(@BotCommandQueryParam @TelegramUsername String username) {
     return "Looking up: " + username;
 }
 ```
@@ -242,16 +251,18 @@ public interface OnUpdate {}
 
 @BotCommand("/register")
 public String register(
-        @BotCommandQueryParam("email")
+        @BotCommandQueryParam
         @NotBlank(groups = OnRegistration.class)
         @Email(groups = {OnRegistration.class, OnUpdate.class})
         String email) { ... }
 ```
 
 :::note Groups and sequential validation
-The default group (`Default`) is always validated. Custom groups require explicit wiring
-via a `@GroupSequence` or a custom `Validator` configuration — standard Jakarta Validation
-behaviour.
+`MethodInvocationFilter` calls `validateParameters(bean, method, args)` without groups, so
+only the `Default` group is validated. Constraints assigned only to custom groups (like
+`@NotBlank(groups = OnRegistration.class)` above) are not checked by the framework; to use
+them, replace the `MethodInvocationFilter` bean (it is `@ConditionalOnMissingBean`) or
+validate explicitly in the handler.
 :::
 
 ---

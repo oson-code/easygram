@@ -19,17 +19,29 @@ public interface BotChatStateService {
     /** Returns the current state string for the given chatId, or null if none. */
     String getState(Long chatId);
 
-    /** Sets the state for the given chatId. */
+    /** Sets the state for the given chatId. A null state is not permitted (IllegalArgumentException). */
     void setState(Long chatId, String state);
 
-    /** Removes the state for the given chatId. */
+    /** Removes the state for the given chatId — the only supported way to reset it. */
     void clearState(Long chatId);
 
     // Enum-aware overloads (default implementations provided)
-    default <T extends Enum<T>> void setState(Long chatId, T state) { ... }
-    default <T extends Enum<T>> T getStateAs(Long chatId, Class<T> type) { ... }
+    default void setState(Long chatId, Enum<?> state) { ... }                  // stores state.name()
+    default <T extends Enum<T>> T getStateAs(Long chatId, Class<T> type) { ... } // Enum.valueOf, or null
 }
 ```
+
+The framework keys state by **chat id** (`BotRequest.getChat().getId()`), not by user id, and
+calls the service as follows:
+
+| Trigger | Call |
+|---|---|
+| Handler matching with `@BotChatState`, state-bound keyboard lookup | `getState(chatId)` |
+| `@BotForwardChatState("STATE")` after the handler returns | `setState(chatId, "STATE")` |
+| `@BotClearChatState`, or `@BotForwardChatState(BotForwardChatState.ANY)` (since 0.1.0) | `clearState(chatId)` |
+
+Updates without a chat skip these calls. The framework never passes a `null` state to
+`setState`.
 
 Override this bean by declaring your own `@Bean` or `@Component` of type `BotChatStateService`.
 The default `InMemoryBotChatStateService` is annotated `@ConditionalOnMissingBean`, so it is
@@ -43,6 +55,13 @@ Thread-safe: yes
 Persistent:  NO — state is lost on restart
 Suitable for: development, testing, single-instance deployments
 ```
+
+- Logs a startup warning that it is not suitable for production or multi-instance
+  deployments; declaring your own `BotChatStateService` bean removes it.
+- Logs a one-time warning when the map grows past 10,000 entries (entries are never evicted).
+- When `micrometer-core` is on the classpath and a `MeterRegistry` bean exists, it records the
+  counters `easygram.chatstate.get` (tag `result` = `hit` / `miss`), `easygram.chatstate.set`
+  and `easygram.chatstate.clear`. A custom backend records none of these.
 
 ## Override with Redis
 
@@ -180,10 +199,10 @@ Enums provide compile-time safety and IDE autocompletion. The service has built-
 public enum RegistrationState { AWAITING_NAME, AWAITING_AGE, AWAITING_CITY }
 
 // Set with an enum constant
-chatStateService.setState(userId, RegistrationState.AWAITING_NAME);
+chatStateService.setState(chatId, RegistrationState.AWAITING_NAME);
 
 // Read back as enum
-RegistrationState state = chatStateService.getStateAs(userId, RegistrationState.class);
+RegistrationState state = chatStateService.getStateAs(chatId, RegistrationState.class);
 ```
 
 In handler annotations use the enum constant's `name()`:
@@ -207,8 +226,8 @@ public class ProfileController {
     private final BotChatStateService chatStateService;
 
     @BotCommand("/status")
-    public String onStatus(User user) {
-        String state = chatStateService.getState(user.getId());
+    public String onStatus(Chat chat) {
+        String state = chatStateService.getState(chat.getId());
         return state == null
                ? "No active session. Use /start to begin."
                : "Current step: " + state;

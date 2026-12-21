@@ -29,7 +29,7 @@ handles `/start` and `/help` commands, and falls back gracefully for unknown inp
 <dependency>
     <groupId>uz.osoncode.easygram</groupId>
     <artifactId>spring-boot-starter</artifactId>
-    <version>0.0.7</version>
+    <version>0.1.0</version>
 </dependency>
 ```
 
@@ -87,7 +87,10 @@ public class LongpollingBotApplication {
 
 :::tip
 `EasygramOkHttpClientProvider` is shown here to demonstrate the provider pattern. For a minimal bot,
-you can omit it entirely and use the framework's default HTTP client.
+you can omit it entirely and use the framework's default HTTP client. The 50 s read timeout is not
+what keeps long polling alive: when a client's read or call timeout is shorter than
+`easygram.update.long-polling.timeout-seconds` + 15 s, the long-polling transport raises it for its
+`getUpdates` calls on its own.
 :::
 
 ## Bot Controller
@@ -190,12 +193,12 @@ Open Telegram and message your bot:
 @BotCommand("/menu")
 public PlainReply onMenu() {
     InlineKeyboardMarkup keyboard = InlineKeyboardMarkup.builder()
-            .keyboardRow(List.of(
+            .keyboardRow(new InlineKeyboardRow(
                 InlineKeyboardButton.builder().text("Option A").callbackData("opt_a").build(),
                 InlineKeyboardButton.builder().text("Option B").callbackData("opt_b").build()
             ))
             .build();
-    return PlainReply.of("Choose an option:").withMarkup(keyboard);
+    return PlainReply.of("Choose an option:").withKeyboard(keyboard);
 }
 
 @BotCallbackQuery("opt_a")
@@ -207,14 +210,17 @@ public String onOptB() { return "You picked B!"; }
 
 ### Reply with a photo
 
+`SendPhoto` is a multipart method, not a `BotApiMethod`, so it cannot be returned from a handler.
+Inject the `TelegramClient` and send it yourself:
+
 ```java
 @BotCommand("/photo")
-public SendPhoto onPhoto(BotRequest request) {
-    return SendPhoto.builder()
+public void onPhoto(BotRequest request, TelegramClient telegramClient) throws TelegramApiException {
+    telegramClient.execute(SendPhoto.builder()
             .chatId(request.getChat().getId())
             .photo(new InputFile("https://picsum.photos/400/300"))
             .caption("A random photo!")
-            .build();
+            .build());
 }
 ```
 
