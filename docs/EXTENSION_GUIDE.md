@@ -26,7 +26,7 @@ public class RateLimitFilter implements BotFilter {
 
     @Override
     public int getOrder() {
-        return 100; // lower = higher priority; runs after MDC / context filters
+        return 100; // lower = runs earlier; after the built-in MDC / context / sender filters
     }
 
     @Override
@@ -45,8 +45,14 @@ public class RateLimitFilter implements BotFilter {
 
 **Key rules:**
 - Always call `chain.doFilter(request, response)` unless you intentionally short-circuit.
-- `getOrder()` follows Spring's `Ordered` convention: lower integer = higher priority.
+- `getOrder()` follows Spring's `Ordered` convention: lower integer = higher priority. The
+  default is `Integer.MAX_VALUE`; built-in orders are in `BotFilterOrder`
+  (`MDC_CONTEXT`, `CONTEXT_SETTER`, `OBSERVATION`, `API_SENDER`, `PUBLISHING`).
+- Override `shouldFilter(request, response)` to skip the filter for some updates (the chain
+  continues without it).
 - Filter beans are auto-discovered; no manual registration needed.
+- An exception thrown by a filter is routed to `@BotExceptionHandler` methods like one thrown
+  by a handler.
 
 ---
 
@@ -80,7 +86,48 @@ public class CurrentUserResolver implements BotArgumentResolver {
 ```
 
 The resolver is auto-discovered and evaluated in registration order. The first resolver
-whose `supportsParameter()` returns `true` wins.
+whose `supportsParameter()` returns `true` wins. A parameter no resolver supports fails the
+invocation with an `IllegalStateException`, unless it is declared as `Optional<…>` (then it
+receives `Optional.empty()`).
+
+---
+
+## Custom BotHandlerInvocationFilter
+
+`BotHandlerInvocationFilter` wraps the call of one matched handler method (`BotFilter` wraps the
+whole update). Filters run in ascending `getOrder()`; the built-ins use the constants in
+`BotHandlerInvocationFilterOrder`: `METHOD_INVOCATION` (0), `MARKUP_APPLICATION` (100),
+`RETURN_TYPE_DISPATCH` (200), `CHAT_STATE_UPDATE` (300). The default order is
+`Integer.MAX_VALUE` (after the built-ins); use a negative order to run before the method is
+invoked.
+
+```java
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Component;
+import uz.osoncode.easygram.core.handler.invocation.BotHandlerInvocationChain;
+import uz.osoncode.easygram.core.handler.invocation.BotHandlerInvocationContext;
+import uz.osoncode.easygram.core.handler.invocation.BotHandlerInvocationFilter;
+
+import java.lang.reflect.InvocationTargetException;
+
+@Slf4j
+@Component
+public class AuditInvocationFilter implements BotHandlerInvocationFilter {
+
+    @Override
+    public int getOrder() {
+        return -100; // before MethodInvocationFilter
+    }
+
+    @Override
+    public void invoke(BotHandlerInvocationContext ctx, BotHandlerInvocationChain chain)
+            throws InvocationTargetException, IllegalAccessException {
+        log.info("Invoking {}", ctx.getMethod().getName());
+        chain.proceed(ctx);
+        log.info("Completed {}, returnValue={}", ctx.getMethod().getName(), ctx.getReturnValue());
+    }
+}
+```
 
 ---
 
@@ -104,7 +151,8 @@ public class AuditForwardReplyAction implements BotReplyAction {
 
     @Override
     public boolean supports(ReplyOptions options, BotRequest request) {
-        return !options.callbackAlert(); // fire on every regular send
+        // fire on every regular reply to an incoming message
+        return !options.callbackAlert() && request.getUpdate().hasMessage();
     }
 
     @Override
@@ -113,7 +161,7 @@ public class AuditForwardReplyAction implements BotReplyAction {
         response.addBotApiMethod(ForwardMessage.builder()
                 .chatId(AUDIT_CHAT_ID)
                 .fromChatId(String.valueOf(request.getChat().getId()))
-                .messageId(request.getMessage().getMessageId())
+                .messageId(request.getUpdate().getMessage().getMessageId())
                 .build());
     }
 
@@ -137,6 +185,7 @@ Add support for a new handler method return type.
 
 ```java
 import org.springframework.stereotype.Component;
+import org.telegram.telegrambots.meta.api.methods.send.SendMessage;
 import uz.osoncode.easygram.core.returntypehandler.BotReturnTypeHandler;
 import uz.osoncode.easygram.core.model.BotRequest;
 import uz.osoncode.easygram.core.model.BotResponse;
@@ -147,20 +196,30 @@ import java.lang.reflect.Method;
 public class MyDtoReturnTypeHandler implements BotReturnTypeHandler {
 
     @Override
-    public boolean supportsReturnType(Class<?> returnType) {
-        return MyDto.class.isAssignableFrom(returnType);
+    public boolean supportsReturnType(Method method) {
+        return MyDto.class.isAssignableFrom(method.getReturnType());
     }
 
     @Override
-    public void handleReturnType(BotRequest request, BotResponse response,
-                                  Object returnValue, Method method) {
+    public void handleReturnType(BotRequest request, BotResponse response, Object returnValue) {
         MyDto dto = (MyDto) returnValue;
-        // queue a Telegram API call on the response
-        response.addApiMethod(new SendMessage(
-                String.valueOf(request.getChat().getId()), dto.toText()));
+        // queue a Telegram API call on the response; BotApiMethodsSenderFilter sends it
+        response.addBotApiMethod(SendMessage.builder()
+                .chatId(request.getChat().getId())
+                .text(dto.toText())
+                .build());
+    }
+
+    @Override
+    public boolean supportsElement(Object element) {
+        return element instanceof MyDto; // also handle MyDto inside a returned collection
     }
 }
 ```
+
+The three-argument `handleReturnType` is the one to implement; also override the four-argument
+`handleReturnType(request, response, returnValue, method)` (it delegates to the three-argument
+one by default) when you need the handler method, e.g. to read its annotations.
 
 ---
 
@@ -205,16 +264,24 @@ your `@Component` takes precedence automatically.
 
 ## Custom BotHandler (Low-level)
 
-For update types not covered by `@BotController` annotations, implement `BotHandler`:
+For update types not covered by `@BotController` annotations, implement `BotHandler`.
+`BotHandler` beans are **not** picked up automatically — the dispatcher only sees handlers in
+the `BotHandlerRegistry`, so register yours there (`register` for the specific tier,
+`registerState` / `registerDefault` for the others):
 
 ```java
 import org.springframework.stereotype.Component;
 import uz.osoncode.easygram.core.handler.BotHandler;
+import uz.osoncode.easygram.core.handler.BotHandlerRegistry;
 import uz.osoncode.easygram.core.model.BotRequest;
 import uz.osoncode.easygram.core.model.BotResponse;
 
 @Component
 public class PollUpdateHandler implements BotHandler {
+
+    public PollUpdateHandler(BotHandlerRegistry registry) {
+        registry.register(this);
+    }
 
     @Override
     public boolean supports(BotRequest request) {
@@ -226,26 +293,64 @@ public class PollUpdateHandler implements BotHandler {
         var poll = request.getUpdate().getPoll();
         // handle poll update
     }
+
+    @Override
+    public String info() {
+        return "PollUpdateHandler"; // shown in dispatch logs
+    }
 }
 ```
+
+Handlers in a tier are sorted by `getOrder()` (default `Integer.MAX_VALUE`). Most update kinds
+already have an annotation — e.g. `@BotPoll`, `@BotPollAnswer`, `@BotChatMemberUpdate` — so
+check `core-api`'s `bind.annotation` package first.
 
 ---
 
 ## BotConfigurer
 
-For programmatic framework customisation at startup (e.g. registering markups or
-configuring transport settings), implement `BotConfigurer`:
+`BotConfigurer` (`uz.osoncode.easygram.core.bot`) is not an extension interface: it is a record
+holding the shared `ObjectMapper` and the active `BotTransportType`, created by
+`CoreAutoConfiguration` from `easygram.update.transport`. Inject it to read the transport:
 
 ```java
 import org.springframework.stereotype.Component;
-import uz.osoncode.easygram.core.config.BotConfigurer;
+import uz.osoncode.easygram.core.bot.BotConfigurer;
+import uz.osoncode.easygram.core.bot.BotTransportType;
 
 @Component
-public class MyBotConfigurer implements BotConfigurer {
+public class TransportAware {
 
-    @Override
-    public TransportType transportType() {
-        return TransportType.LONG_POLLING; // or read from properties
+    public TransportAware(BotConfigurer botConfigurer) {
+        BotTransportType transport = botConfigurer.transportType(); // e.g. LONG_POLLING
     }
 }
 ```
+
+The transport itself is selected only by the `easygram.update.transport` property (each
+transport auto-configuration is conditional on it); a custom `BotConfigurer` bean changes what
+the MDC key `bot.transport` and the observability tags report, not which transport runs.
+
+---
+
+## Infrastructure Providers
+
+HTTP client, thread pool, Telegram URL, `ObjectMapper` and `TelegramClient` are supplied by
+`@ConditionalOnMissingBean` provider beans in `uz.osoncode.easygram.core.provider`
+(`EasygramOkHttpClientProvider`, `EasygramExecutorServiceProvider`, `EasygramTelegramUrlProvider`,
+`EasygramObjectMapperProvider`, `EasygramTelegramClientProvider`); long polling adds
+`EasygramScheduledExecutorServiceProvider`, `EasygramBackOffProvider` and
+`EasygramGetUpdatesGeneratorProvider`. Declare one as a `@Bean` to replace just that piece:
+
+```java
+@Bean
+public EasygramOkHttpClientProvider botOkHttpClientProvider() {
+    OkHttpClient client = new OkHttpClient.Builder()
+            .connectTimeout(Duration.ofSeconds(30))
+            .build();
+    return () -> client;
+}
+```
+
+`BotStartTrigger` beans (`execute(User bot, TelegramClient telegramClient)`) run once after the
+bot has authenticated with `getMe` — e.g. to call `setMyCommands`.
