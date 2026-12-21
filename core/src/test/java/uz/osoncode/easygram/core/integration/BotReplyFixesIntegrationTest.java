@@ -66,6 +66,19 @@ class BotReplyFixesIntegrationTest {
     }
 
     @Test
+    void replyWithoutChat_stillAnswersCallback() {
+        runner.run(ctx -> {
+            ctx.getBean(BotHandlerLoader.class).run(null);
+            BotResponse response = IntegrationTestSupport.dispatch(ctx,
+                    IntegrationTestSupport.callbackUpdate("ask", 1L, false));
+
+            assertThat(response.getBotApiMethods())
+                    .singleElement()
+                    .isInstanceOf(AnswerCallbackQuery.class);
+        });
+    }
+
+    @Test
     void callbackAlert_onMessageUpdate_stillSendsMessage() {
         runner.run(ctx -> {
             ctx.getBean(BotHandlerLoader.class).run(null);
@@ -98,6 +111,11 @@ class BotReplyFixesIntegrationTest {
         public PlainReply edit() {
             return PlainReply.of("edited").withEditMessage()
                     .withLinkPreviewOptions(LinkPreviewOptions.builder().isDisabled(true).build());
+        }
+
+        @BotCallbackQuery("ask")
+        public PlainReply ask() {
+            return PlainReply.of("answered").asAnswerCallbackQuery();
         }
 
         @BotText("alert")
