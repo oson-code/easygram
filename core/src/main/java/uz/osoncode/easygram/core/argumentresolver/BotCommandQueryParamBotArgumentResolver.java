@@ -9,7 +9,9 @@ import uz.osoncode.easygram.core.bot.BotConfigurer;
 import uz.osoncode.easygram.core.model.BotRequest;
 import uz.osoncode.easygram.core.model.BotResponse;
 
+import java.lang.reflect.Array;
 import java.lang.reflect.Parameter;
+import java.util.Objects;
 import java.util.Optional;
 
 /**
@@ -60,9 +62,21 @@ public class BotCommandQueryParamBotArgumentResolver implements BotArgumentResol
      * @param botRequest  the current bot request containing the Telegram {@link Update}
      * @param botResponse the mutable response accumulator for the current request (unused here)
      * @return the converted query-parameter value, or {@code null} if not available
+     *         (the type's default value — {@code 0} / {@code false} — for primitive parameters)
      */
     @Override
     public Object resolveArgument(Parameter parameter, BotRequest botRequest, BotResponse botResponse) {
+        Object value = resolveValue(parameter, botRequest);
+        // A primitive parameter cannot receive null (Method.invoke would fail with
+        // "argument type mismatch"); use the primitive's default (0 / false) instead so that
+        // constraint validation such as @Min can report the missing value.
+        if (Objects.isNull(value) && parameter.getType().isPrimitive()) {
+            return Array.get(Array.newInstance(parameter.getType(), 1), 0);
+        }
+        return value;
+    }
+
+    private Object resolveValue(Parameter parameter, BotRequest botRequest) {
         return Optional.ofNullable(botRequest.getUpdate())
                 .map(Update::getMessage)
                 .map(Message::getText)

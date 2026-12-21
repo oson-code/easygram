@@ -6,6 +6,8 @@ import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.telegram.telegrambots.meta.api.objects.message.Message;
 import uz.osoncode.easygram.core.autoconfigure.CoreAutoConfiguration;
+import uz.osoncode.easygram.core.bind.annotation.BotCommand;
+import uz.osoncode.easygram.core.bind.annotation.BotCommandQueryParam;
 import uz.osoncode.easygram.core.bind.annotation.BotEditedMessage;
 import uz.osoncode.easygram.core.bind.annotation.BotTextValue;
 import uz.osoncode.easygram.core.handler.BotHandlerLoader;
@@ -42,12 +44,35 @@ class BotArgumentResolverFixesIntegrationTest {
         });
     }
 
+    @Test
+    void missingPrimitiveQueryParam_resolvesToDefaultValue() {
+        runner.run(ctx -> {
+            ctx.getBean(BotHandlerLoader.class).run(null);
+            IntegrationTestSupport.dispatch(ctx, BotCommandRoutingIntegrationTest.buildMessageUpdate("/age", 1L));
+            assertThat(EVENTS).containsExactly("age:0");
+        });
+    }
+
+    @Test
+    void presentPrimitiveQueryParam_isConverted() {
+        runner.run(ctx -> {
+            ctx.getBean(BotHandlerLoader.class).run(null);
+            IntegrationTestSupport.dispatch(ctx, BotCommandRoutingIntegrationTest.buildMessageUpdate("/age 42", 1L));
+            assertThat(EVENTS).containsExactly("age:42");
+        });
+    }
+
     @BotController
     public static class ResolverController {
 
         @BotEditedMessage
         public void onEdited(Message message, @BotTextValue String text) {
             EVENTS.add("edited:" + message.getText() + ":" + text);
+        }
+
+        @BotCommand("/age")
+        public void age(@BotCommandQueryParam int age) {
+            EVENTS.add("age:" + age);
         }
     }
 }
