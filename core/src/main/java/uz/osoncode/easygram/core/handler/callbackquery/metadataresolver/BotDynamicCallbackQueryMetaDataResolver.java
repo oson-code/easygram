@@ -63,6 +63,8 @@ public class BotDynamicCallbackQueryMetaDataResolver implements BotMetaDataSpecR
         if (!botRequest.getUpdate().hasCallbackQuery()) return false;
 
         String callbackData = botRequest.getUpdate().getCallbackQuery().getData();
+        // Game buttons carry game_short_name instead of data; the service cannot look up null.
+        if (callbackData == null) return false;
         BotDynamicCallbackData payload = dynamicCallbackQueryService.resolve(callbackData);
         if (payload == null) return false;
 

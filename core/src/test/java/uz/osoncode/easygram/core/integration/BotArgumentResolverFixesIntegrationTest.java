@@ -8,6 +8,8 @@ import org.telegram.telegrambots.meta.api.objects.message.Message;
 import uz.osoncode.easygram.core.autoconfigure.CoreAutoConfiguration;
 import uz.osoncode.easygram.core.bind.annotation.BotCommand;
 import uz.osoncode.easygram.core.bind.annotation.BotCommandQueryParam;
+import uz.osoncode.easygram.core.bind.annotation.BotDefaultCallbackQuery;
+import uz.osoncode.easygram.core.bind.annotation.BotDynamicCallbackQuery;
 import uz.osoncode.easygram.core.bind.annotation.BotEditedMessage;
 import uz.osoncode.easygram.core.bind.annotation.BotTextValue;
 import uz.osoncode.easygram.core.handler.BotHandlerLoader;
@@ -62,6 +64,15 @@ class BotArgumentResolverFixesIntegrationTest {
         });
     }
 
+    @Test
+    void callbackWithoutData_fallsThroughToDefaultCallbackHandler() {
+        runner.run(ctx -> {
+            ctx.getBean(BotHandlerLoader.class).run(null);
+            IntegrationTestSupport.dispatch(ctx, IntegrationTestSupport.callbackUpdate(null, 1L, true));
+            assertThat(EVENTS).containsExactly("defaultCallback");
+        });
+    }
+
     @BotController
     public static class ResolverController {
 
@@ -73,6 +84,16 @@ class BotArgumentResolverFixesIntegrationTest {
         @BotCommand("/age")
         public void age(@BotCommandQueryParam int age) {
             EVENTS.add("age:" + age);
+        }
+
+        @BotDynamicCallbackQuery("type")
+        public void dynamic() {
+            EVENTS.add("dynamic");
+        }
+
+        @BotDefaultCallbackQuery
+        public void defaultCallback() {
+            EVENTS.add("defaultCallback");
         }
     }
 }
