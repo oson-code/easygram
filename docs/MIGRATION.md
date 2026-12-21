@@ -226,7 +226,7 @@ All three are `@ConditionalOnMissingBean` — declare only the ones you need.
 Topic and exchange properties are now fully optional (defaults: `easygram-updates`,
 `easygram-exchange`).
 
-**Full details:** [Migrating from 0.0.5 to 0.0.6](../docs/migration/0.0.5-to-0.0.6)
+**Full details:** [Migrating from 0.0.5 to 0.0.6](docs/migration/0.0.5-to-0.0.6.md)
 
 ---
 
@@ -430,7 +430,7 @@ existing code compiles without modification. The only action required is updatin
 `BotKeyboardFactory` beans to accept `BotDynamicCallbackQueryService` if you use the
 new `dynamicRow` builder method.
 
-See the full details in the [Docusaurus migration page](../docs/migration/0.0.3-to-0.0.4).
+See the full details in the [Docusaurus migration page](docs/migration/0.0.3-to-0.0.4.md).
 
 ---
 
