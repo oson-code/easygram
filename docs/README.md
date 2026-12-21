@@ -314,8 +314,11 @@ One-time repository setup (needs admin rights):
 1. Settings → Pages → Build and deployment → Source: **GitHub Actions**.
 2. Settings → Pages → Custom domain: `easygram.osoncode.uz`; tick **Enforce HTTPS** once GitHub
    has issued the certificate.
-3. DNS (Cloudflare): `easygram` is a `CNAME` record for `oson-code.github.io`, **DNS only** (not
-   proxied), so GitHub can issue the certificate.
+3. DNS (Cloudflare): `easygram` has GitHub Pages' four `A` records (`185.199.108.153` to
+   `185.199.111.153`) and four `AAAA` records (`2606:50c0:8000::153` to `2606:50c0:8003::153`),
+   all **DNS only** (not proxied), so GitHub can issue the certificate. GitHub usually suggests a
+   `CNAME` to `oson-code.github.io`, but a `CNAME` cannot share the name with the Maven Central
+   verification `TXT` record kept on `easygram`.
 
 Because of the custom domain the site lives at the root: `url` is
 `https://easygram.osoncode.uz` and `baseUrl` is `'/'`. Without a custom domain it would be
