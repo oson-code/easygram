@@ -40,13 +40,15 @@ public class BotMessageArgumentResolver implements BotArgumentResolver {
      * @param parameter   the method parameter being resolved
      * @param botRequest  the current bot request containing the Telegram {@link Update}
      * @param botResponse the mutable response accumulator for the current request (unused here)
-     * @return the {@link Message} for the current invocation, or {@code null} if not present
+     * @return the {@link Message} for the current invocation — the message, edited message,
+     *         channel post, edited channel post, business message or edited business message,
+     *         whichever the update carries — or {@code null} if not present
      */
     @Override
     public Object resolveArgument(Parameter parameter, BotRequest botRequest, BotResponse botResponse) {
         return Optional.ofNullable(botRequest)
                 .map(BotRequest::getUpdate)
-                .map(Update::getMessage)
+                .map(UpdateMessages::effectiveMessage)
                 .orElse(null);
     }
 }
