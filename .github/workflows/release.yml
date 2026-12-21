@@ -52,8 +52,8 @@ jobs:
           cache: maven
           # Writes a settings.xml server "central" that reads the credentials from these env vars.
           server-id: central
-          server-username: MAVEN_CENTRAL_USERNAME
-          server-password: MAVEN_CENTRAL_PASSWORD
+          server-username-env-var: MAVEN_CENTRAL_USERNAME
+          server-password-env-var: MAVEN_CENTRAL_PASSWORD
 
       - name: Check the version
         id: version
