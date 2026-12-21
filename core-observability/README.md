@@ -24,13 +24,18 @@
 <dependency>
     <groupId>uz.osoncode.easygram</groupId>
     <artifactId>core-observability</artifactId>
-    <version>0.0.5</version>
+    <version>0.1.0</version>
 </dependency>
 ```
 
 > `core-observability` is **optional** — add it when you want Actuator or Micrometer
 > integration. All beans are conditional and activate only when the relevant libraries
 > are on the classpath.
+>
+> `spring-boot-starter` declares `core-observability` as an *optional* dependency, so it is
+> **not** pulled in transitively — declare it explicitly even when you use the starter.
+> Micrometer and Actuator are optional here too: add `spring-boot-starter-actuator`
+> (and a registry such as `micrometer-registry-prometheus`) yourself.
 
 ---
 
@@ -38,12 +43,17 @@
 
 | Bean | Requires | Endpoint |
 |---|---|---|
-| `BotHealthIndicator` | `spring-boot-actuator` | `GET /actuator/health` |
-| `BotInfoContributor` | `spring-boot-actuator` | `GET /actuator/info` |
-| `BotObservabilityFilter` | `micrometer-observation` | Metrics + spans per update |
+| `BotHealthIndicator` | `spring-boot-actuator` + a `Bot` bean | `GET /actuator/health` |
+| `BotInfoContributor` | `spring-boot-actuator` + a `Bot` bean | `GET /actuator/info` |
+| `BotObservabilityFilter` | an `ObservationRegistry` bean (e.g. from `spring-boot-starter-actuator`) | Metrics + spans per update |
 
 All three beans are guarded by `@ConditionalOnMissingBean` — declare your own to replace
 any of them.
+
+The `Bot` bean comes from the active transport (long polling, webhook, Kafka or RabbitMQ
+consumer); `BotActuatorAutoConfiguration` runs after those auto-configurations so it sees it.
+With `easygram.update.transport=NONE` there is no `Bot` bean, so no health indicator or info
+contributor is registered.
 
 ---
 
@@ -71,17 +81,18 @@ Telegram API. It is exposed at `/actuator/health`.
 }
 ```
 
-Reports `UNKNOWN` while the bot is still initialising (before `afterPropertiesSet()` completes).
+Reports `UNKNOWN` (with a `reason` detail) while the bot is still initialising (before
+`afterPropertiesSet()` completes).
 
 ---
 
 ## Info Contributor
 
-`BotInfoContributor` adds a `telegram-bot` section to `/actuator/info`:
+`BotInfoContributor` adds an `easygram` section to `/actuator/info`:
 
 ```json
 {
-  "telegram-bot": {
+  "easygram": {
     "id": 123456789,
     "username": "mybot",
     "firstName": "My Bot",
@@ -104,7 +115,11 @@ runs at order `BotFilterOrder.OBSERVATION` — just after `BotContextSetterFilte
 
 | Metric name | Type | Description |
 |---|---|---|
-| `easygram.update` | Timer | Duration, count, and error rate per update |
+| `easygram.update` | Timer | Duration, count, and error rate per update (Prometheus: `easygram_update_seconds_*`) |
+| `easygram.handler.errors` | Counter | Failed updates, tagged `exception` (simple class name). Prometheus: `easygram_handler_errors_total`. Registered only when a `MeterRegistry` bean exists |
+
+An update counts as failed both when an `@BotExceptionHandler` handled the exception and when
+the exception propagated unhandled.
 
 ### Tags
 
@@ -123,6 +138,10 @@ avoid cardinality explosion in Prometheus.
 When a Brave or OpenTelemetry bridge is on the classpath, `BotObservabilityFilter`
 automatically creates a **span named `easygram.update`** for each processed update —
 no additional configuration required.
+
+The observation is made current (opened in scope) while the rest of the chain runs, so spans
+created while the update is processed (broker publishes, instrumented code in handlers) become
+its children, and log lines written during the update carry its trace id.
 
 ### Processing pipeline with observability
 
