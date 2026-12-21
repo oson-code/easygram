@@ -201,4 +201,53 @@ class WebhookControllerIntegrationTest {
         ResponseEntity<Void> response = controller.receiveUpdate(bigBody, null);
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.PAYLOAD_TOO_LARGE);
     }
+
+    // ── servlet endpoint: checks run before the body is read ─────────────────
+
+    @Test
+    void servlet_validUpdate_returns200() throws Exception {
+        org.springframework.mock.web.MockHttpServletRequest request = new org.springframework.mock.web.MockHttpServletRequest("POST", "/webhook");
+        request.setContent("{\"update_id\": 1}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+
+        assertThat(controller.receiveUpdate(request).getStatusCode()).isEqualTo(HttpStatus.OK);
+    }
+
+    @Test
+    void servlet_wrongToken_returns401_withoutReadingBody() throws Exception {
+        webhookProperties = new EasygramWebhookProperties(
+                "https://example.com/webhook", "/webhook", "my-secret", false, 1_048_576L, 40, false, false);
+        controller = new WebhookController(webhookBot, webhookProperties, mapperProvider);
+        jakarta.servlet.http.HttpServletRequest request = mock(jakarta.servlet.http.HttpServletRequest.class);
+        org.mockito.Mockito.when(request.getHeader("X-Telegram-Bot-Api-Secret-Token")).thenReturn("wrong");
+
+        assertThat(controller.receiveUpdate(request).getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        org.mockito.Mockito.verify(request, org.mockito.Mockito.never()).getInputStream();
+    }
+
+    @Test
+    void servlet_declaredLengthTooLarge_returns413_withoutReadingBody() throws Exception {
+        webhookProperties = new EasygramWebhookProperties(
+                "https://example.com/webhook", "/webhook", null, false, 10L, 40, false, false);
+        controller = new WebhookController(webhookBot, webhookProperties, mapperProvider);
+        jakarta.servlet.http.HttpServletRequest request = mock(jakarta.servlet.http.HttpServletRequest.class);
+        org.mockito.Mockito.when(request.getContentLengthLong()).thenReturn(10_000_000L);
+
+        assertThat(controller.receiveUpdate(request).getStatusCode()).isEqualTo(HttpStatus.PAYLOAD_TOO_LARGE);
+        org.mockito.Mockito.verify(request, org.mockito.Mockito.never()).getInputStream();
+    }
+
+    @Test
+    void servlet_undeclaredLengthTooLarge_returns413_readingAtMostLimitPlusOne() throws Exception {
+        webhookProperties = new EasygramWebhookProperties(
+                "https://example.com/webhook", "/webhook", null, false, 10L, 40, false, false);
+        controller = new WebhookController(webhookBot, webhookProperties, mapperProvider);
+        java.io.ByteArrayInputStream source = new java.io.ByteArrayInputStream(new byte[1_000]);
+        jakarta.servlet.http.HttpServletRequest request = mock(jakarta.servlet.http.HttpServletRequest.class);
+        org.mockito.Mockito.when(request.getContentLengthLong()).thenReturn(-1L);   // chunked
+        org.mockito.Mockito.when(request.getInputStream())
+                .thenReturn(new org.springframework.mock.web.DelegatingServletInputStream(source));
+
+        assertThat(controller.receiveUpdate(request).getStatusCode()).isEqualTo(HttpStatus.PAYLOAD_TOO_LARGE);
+        assertThat(source.available()).isEqualTo(1_000 - 11);
+    }
 }
