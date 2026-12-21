@@ -345,7 +345,7 @@ git clone https://github.com/oson-code/easygram.git
 cd easygram
 
 # Install all library modules to local Maven repository
-mvn clean install -DskipTests -Dgpg.skip=true -Dmaven.javadoc.skip=true
+mvn clean install -DskipTests -Dmaven.javadoc.skip=true
 
 # Build runnable sample apps (optional)
 cd samples

@@ -61,6 +61,8 @@ mvn install -DskipTests
 mvn install -pl core-api -am
 ```
 
+No GPG key is needed: signing and Maven Central publishing only run in the `release` profile.
+
 ---
 
 ## Project Structure

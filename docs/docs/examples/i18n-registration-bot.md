@@ -702,7 +702,7 @@ present. `spring-boot-starter-validation` is already a transitive dependency of 
 
 ```bash
 # 1. Build and install the library modules
-mvn clean install -DskipTests -Dgpg.skip=true -Dmaven.javadoc.skip=true
+mvn clean install -DskipTests -Dmaven.javadoc.skip=true
 
 # 2. Run the sample
 cd samples/i18n-registration-bot
