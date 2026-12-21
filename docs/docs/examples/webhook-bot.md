@@ -32,7 +32,7 @@ Webhook requires a **publicly accessible HTTPS URL**:
 |---|---|
 | Local development | [ngrok](https://ngrok.com/), [localtunnel](https://localtunnel.me/), [jprq](https://jprq.io/) |
 | Production | Reverse proxy (Nginx, Traefik) with a valid TLS certificate |
-| Self-signed certificate | Supported — pass the cert to Telegram during `setWebhook` |
+| Self-signed certificate | Not supported out of the box — the automatic `setWebhook` call does not upload a certificate; use a CA-signed certificate (e.g. Let's Encrypt) |
 
 ## Project Setup
 
@@ -40,9 +40,11 @@ Webhook requires a **publicly accessible HTTPS URL**:
 <dependency>
     <groupId>uz.osoncode.easygram</groupId>
     <artifactId>spring-boot-starter</artifactId>
-    <version>0.0.7</version>
+    <version>0.1.0</version>
 </dependency>
 ```
+
+The starter already contains the `webhook` module and `spring-boot-starter-web`.
 
 ### application.yml
 
@@ -67,8 +69,9 @@ easygram:
       # Drop queued updates when registering (default: false)
       drop-pending-updates: false
 
-      # Call deleteWebhook on application shutdown (default: false)
-      unregister-on-shutdown: true
+      # Call deleteWebhook on application shutdown (default: false).
+      # Keep false for rolling deploys: a stopping instance would delete the new instance's webhook.
+      unregister-on-shutdown: false
 
 server:
   port: 8080
@@ -83,6 +86,10 @@ logging:
 ```
 
 ## Application Class
+
+The sample's application class is a plain `@SpringBootApplication`. The `EasygramTelegramUrlProvider`
+bean below is an optional addition; to point the bot at another Bot API server you can also set
+`easygram.telegram-url.host` (with `port`, `schema`, `test-server`) instead of declaring a bean.
 
 ```java
 package uz.example.webhook;
@@ -194,7 +201,9 @@ easygram:
 ```
 
 Telegram sends the token in the `X-Telegram-Bot-Api-Secret-Token` header with every POST.
-The framework validates it automatically and returns HTTP 403 for requests that fail validation.
+The framework validates it automatically, before reading the body, and returns HTTP 401 for
+requests that fail validation. Add `require-secret-token: true` to make the application refuse to
+start when the secret is blank.
 
 ## Local Development with ngrok
 
@@ -229,7 +238,7 @@ jprq http 8080
 | | Long-Polling | Webhook |
 |---|---|---|
 | **Setup** | Minimal | Requires HTTPS URL |
-| **Latency** | ~50 ms (poll timeout) | Near real-time |
+| **Latency** | Low — a pending `getUpdates` returns as soon as an update arrives | Near real-time |
 | **Internet** | Outbound only | Inbound HTTPS required |
 | **Best for** | Development, small bots | Production, high traffic |
 | **Horizontal scaling** | Limited | Yes (multiple instances) |
@@ -240,7 +249,8 @@ jprq http 8080
 ```dockerfile
 FROM eclipse-temurin:17-jre-alpine
 WORKDIR /app
-COPY target/webhook-bot.jar app.jar
+# built by: mvn package (the jar is named <artifactId>-<version>.jar)
+COPY target/webhook-bot-*.jar app.jar
 EXPOSE 8080
 ENTRYPOINT ["java", "-jar", "app.jar"]
 ```

@@ -1,7 +1,7 @@
 ---
 id: i18n-registration-bot
 title: i18n Registration Bot
-description: Internationalized Telegram bot example using Easygram i18n — BotMessageSource, LocalizedReply, locale detection, multi-language YAML messages, and user registration flow.
+description: Internationalized Telegram bot example using Easygram i18n — BotMessageSource, LocalizedReply, locale detection, multi-language message bundles, and user registration flow.
 keywords: [telegram bot i18n java, spring boot telegram internationalization, LocalizedReply example, easygram i18n, multi-language telegram bot]
 ---
 
@@ -9,7 +9,7 @@ keywords: [telegram bot i18n java, spring boot telegram internationalization, Lo
 
 This example walks through a **multi-step registration wizard** that fully supports internationalization (i18n). The bot speaks English, Uzbek, and Russian — the reply language is resolved automatically from the user's Telegram language settings.
 
-You can find the complete source in [`samples/i18n-registration-bot`](https://github.com/osoncode/easygram/tree/main/samples/i18n-registration-bot).
+You can find the complete source in [`samples/i18n-registration-bot`](https://github.com/oson-code/easygram/tree/main/samples/i18n-registration-bot).
 
 ---
 
@@ -19,6 +19,8 @@ You can find the complete source in [`samples/i18n-registration-bot`](https://gi
 |---|---|
 | `LocalizedReply` | Every step prompt, error, cancellation, and summary message |
 | `BotKeyboardFactory` | Locale-aware cancel + share-phone keyboards |
+| State-bound `@BotMarkup` (`@BotChatState` on the markup method) | Keyboards attached automatically when the wizard enters a state |
+| `BotMessageSource` | `/start` welcome composed from three bundle keys |
 | `@BotReplyButton` with bundle key | Cancel button auto-matched in all languages |
 | `@BotTextPattern` + `@BotTextDefault` | Declarative phone-number routing without `if/else` |
 | `@BotContact` | Receiving a Telegram shared contact |
@@ -56,6 +58,8 @@ onCancelButton (@BotReplyButton "btn.cancel") → (state cleared, keyboard remov
 ```
 i18n-registration-bot/
  pom.xml
+ Dockerfile, docker-compose.yml ← bot + Prometheus + Grafana
+ prometheus.yml, grafana/
  src/main/
      java/uz/example/i18n/
         I18nRegistrationBotApplication.java
@@ -77,7 +81,13 @@ i18n-registration-bot/
 
 ## Step 1 — Dependencies (`pom.xml`)
 
-The sample uses **`longpolling`** (which pulls in `core`, `core-api`, and `core-chatstate`) plus **`core-i18n`** for i18n support.
+The sample depends on **`spring-boot-starter`** (all transports, `core-i18n` and `core-chatstate`),
+plus **`core-observability`**, `spring-boot-starter-actuator` and `micrometer-registry-prometheus`
+for the metrics shown in its Grafana dashboard. `core-observability` is optional in the starter,
+so it has to be declared explicitly.
+
+A bot that only needs the i18n features can use a smaller set — **`longpolling`** (which pulls in
+`core`, `core-api`, and `core-chatstate`) plus **`core-i18n`**:
 
 ```xml
 <dependencies>
@@ -111,6 +121,13 @@ Alternatively, use the `spring-boot-starter` artifact to pull in all transports 
     <artifactId>spring-boot-starter</artifactId>
     <version>0.1.0</version>
 </dependency>
+
+<!-- optional: metrics, update spans and the bot health indicator -->
+<dependency>
+    <groupId>uz.osoncode.easygram</groupId>
+    <artifactId>core-observability</artifactId>
+    <version>0.1.0</version>
+</dependency>
 ```
 :::
 
@@ -121,8 +138,15 @@ Alternatively, use the `spring-boot-starter` artifact to pull in all transports 
 ```yaml
 easygram:
   # Required: your Bot API token from @BotFather
-  token: ${TELEGRAM_BOT_TOKEN}
+  token: ${BOT_TOKEN}
   # Transport defaults to LONG_POLLING — no need to set it explicitly
+
+  i18n:
+    # Required: i18n is off by default. Registers BotMessageSource, BotKeyboardFactory
+    # and the locale-aware @BotReplyButton / @BotInlineQuery matchers.
+    enabled: true
+    # Fallback when the user's language code is missing or unrecognised (default: en)
+    default-locale: en
 
 spring:
   application:
@@ -134,7 +158,9 @@ spring:
     use-code-as-default-message: false
 ```
 
-The `messages.basename` tells Spring where to find your bundles. The framework's built-in `UserLanguageCodeLocaleResolver` automatically picks the right locale from the user's Telegram `languageCode` field — no extra wiring needed.
+The `messages.basename` tells Spring where to find your bundles. With `easygram.i18n.enabled: true`, the framework's built-in `UserLanguageCodeLocaleResolver` automatically picks the right locale from the user's Telegram `languageCode` field — no extra wiring needed. Without it, `BotMessageSource` and `BotKeyboardFactory` are not registered and the application fails to start, because the classes below inject them.
+
+The sample's `application.yml` also exposes the `health`, `info`, `prometheus` and `metrics` actuator endpoints for its Prometheus + Grafana setup.
 
 ---
 
@@ -177,7 +203,6 @@ Create one properties file per locale under `src/main/resources/messages/`.
 welcome.title= Welcome, {0}!
 welcome.body=I am a registration bot with full i18n support.\n\nI speak English, Ўзбекча and Русский — my reply language is detected from your Telegram profile.
 welcome.commands=Commands:\n /register — start the registration wizard\n /status — check wizard progress\n /cancel — cancel the wizard at any step
-welcome.full= Welcome, {0}!\n\nI am a registration bot with full i18n support. My reply language is detected automatically from your Telegram profile.\n\nCommands:\n /register — start the registration wizard\n /status — check wizard progress\n /cancel — cancel the wizard at any step
 
 # --- Registration wizard ---
 register.start= Let's get you registered!\n\nStep 1/3 — What is your full name?
@@ -199,6 +224,7 @@ cancel.done= Registration wizard cancelled. Use /register to start again.
 
 # --- Fallback ---
 error.unknown=I didn't understand that.\nUse /register to start, /status to check progress, or /cancel to abort.
+error.validation=⚠️ Invalid input:\n{0}
 
 # --- Keyboard buttons ---
 btn.cancel= Cancel
@@ -212,7 +238,6 @@ btn.send.phone= Share phone number
 welcome.title= Добро пожаловать, {0}!
 welcome.body=Я бот регистрации с полной поддержкой i18n.\n\nЯзык ответов определяется автоматически по настройкам вашего Telegram.
 welcome.commands=Команды:\n /register — начать регистрацию\n /status — статус анкеты\n /cancel — отменить
-welcome.full= Добро пожаловать, {0}!\n\nЯ бот регистрации с полной поддержкой i18n. Язык ответов определяется автоматически по настройкам вашего Telegram.\n\nКоманды:\n /register — начать регистрацию\n /status — статус анкеты\n /cancel — отменить
 
 # --- Регистрация ---
 register.start= Начнём регистрацию!\n\nШаг 1/3 — Введите ваше полное имя:
@@ -234,6 +259,7 @@ cancel.done= Регистрация отменена. Начните занов�
 
 # --- Стандартный ответ ---
 error.unknown=Я не понял вашего сообщения.\n/register — начать, /status — статус, /cancel — отменить.
+error.validation=⚠️ Неверные данные:\n{0}
 
 # --- Кнопки ---
 btn.cancel= Отмена
@@ -247,7 +273,6 @@ btn.send.phone= Поделиться номером
 welcome.title= Xush kelibsiz, {0}!
 welcome.body=Men ro'yxatdan o'tkazish boti bo'lib, to'liq i18n qo'llab-quvvatlashga egaman.\n\nTil Telegram profilingizdagi til sozlamalaridan avtomatik aniqlanadi.
 welcome.commands=Buyruqlar:\n /register — ro'yxatdan o'tish\n /status — jarayon holati\n /cancel — bekor qilish
-welcome.full= Xush kelibsiz, {0}!\n\nMen ro'yxatdan o'tkazish boti bo'lib, to'liq i18n qo'llab-quvvatlashga egaman. Til Telegram profilingizdagi sozlamalardan avtomatik aniqlanadi.\n\nBuyruqlar:\n /register — ro'yxatdan o'tish\n /status — jarayon holati\n /cancel — bekor qilish
 
 # --- Ro'yxatdan o'tish ---
 register.start= Ro'yxatdan o'tamiz!\n\n1/3-qadam — To'liq ismingizni kiriting:
@@ -269,6 +294,7 @@ cancel.done= Ro'yxatdan o'tish bekor qilindi. Qayta boshlash uchun /register.
 
 # --- Standart javob ---
 error.unknown=Tushunmadim.\n/register — boshlash, /status — holat, /cancel — bekor qilish.
+error.validation=⚠️ Noto’g’ri ma’lumot:\n{0}
 
 # --- Tugmalar ---
 btn.cancel= Bekor qilish
@@ -285,25 +311,30 @@ btn.send.phone= Telefon raqamni ulashing
 
 Keyboards are declared in a `@BotConfiguration` class using `@BotMarkup`-annotated methods. `BotKeyboardFactory` resolves button labels from the message bundle using the request's locale, so button text is automatically translated.
 
+Each markup method also carries `@BotChatState`, which binds the keyboard to wizard states: when a handler forwards the chat into one of those states (or stays in it) and returns no keyboard of its own, the framework attaches the bound keyboard. The handlers in Step 6 therefore need no `@BotReplyMarkup`.
+
 ```java
 package uz.example.i18n.markup;
 
-import lombok.RequiredArgsConstructor;
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.ReplyKeyboard;
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.buttons.KeyboardButton;
 import uz.osoncode.easygram.core.annotation.BotConfiguration;
 import uz.osoncode.easygram.core.annotation.BotMarkup;
+import uz.osoncode.easygram.core.chatstate.BotChatState;
 import uz.osoncode.easygram.core.i18n.keyboard.BotKeyboardFactory;
 import uz.osoncode.easygram.core.model.BotRequest;
 
 @BotConfiguration
-@RequiredArgsConstructor
 public class RegistrationMarkups {
 
     private final BotKeyboardFactory keyboardFactory;
 
+    public RegistrationMarkups(BotKeyboardFactory keyboardFactory) {
+        this.keyboardFactory = keyboardFactory;
+    }
+
     /**
-     * "kb_cancel" — single cancel button, shown at every wizard step.
+     * "kb_cancel" — single cancel button, attached when entering AWAITING_NAME or AWAITING_CITY.
      *
      * The button label resolves to the user's locale:
      * en → Cancel
@@ -311,6 +342,7 @@ public class RegistrationMarkups {
      * ru → Отмена
      */
     @BotMarkup("kb_cancel")
+    @BotChatState({"AWAITING_NAME", "AWAITING_CITY"})
     public ReplyKeyboard cancelKeyboard(BotRequest request) {
         return keyboardFactory.reply(request)
                 .row("btn.cancel")
@@ -320,7 +352,7 @@ public class RegistrationMarkups {
     }
 
     /**
-     * "kb_send_phone" — share-contact button, shown at the AWAITING_PHONE step.
+     * "kb_send_phone" — share-contact button, attached when entering or staying in AWAITING_PHONE.
      *
      * setRequestContact(true) makes Telegram display the native contact-sharing dialog.
      * The button label resolves to the user's locale:
@@ -329,6 +361,7 @@ public class RegistrationMarkups {
      * ru → Поделиться номером
      */
     @BotMarkup("kb_send_phone")
+    @BotChatState("AWAITING_PHONE")
     public ReplyKeyboard phone(BotRequest botRequest) {
         KeyboardButton keyboardButton = keyboardFactory.replyButton("btn.send.phone", botRequest);
         keyboardButton.setRequestContact(true);
@@ -340,7 +373,7 @@ public class RegistrationMarkups {
 ```
 
 :::info BotMarkup method signature
-`@BotMarkup` methods may take **no parameters** (static keyboard) or a **`BotRequest` parameter** (locale-aware keyboard). The framework detects the signature at startup and injects accordingly.
+`@BotMarkup` methods may take **no parameters** (static keyboard) or any parameter a handler method can take — `BotRequest`, `User`, `Chat`, `Locale`, `BotMarkupContext` or a custom resolver type. The parameters are resolved for each request that uses the keyboard.
 :::
 
 ---
@@ -352,6 +385,9 @@ The core of the wizard. Notice the **class-level `@BotChatState`** — it restri
 ```java
 package uz.example.i18n;
 
+import jakarta.validation.ConstraintViolationException;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
 import org.telegram.telegrambots.meta.api.objects.Contact;
 import org.telegram.telegrambots.meta.api.objects.User;
 import uz.osoncode.easygram.core.annotation.BotOrder;
@@ -359,6 +395,8 @@ import uz.osoncode.easygram.core.bind.annotation.*;
 import uz.osoncode.easygram.core.chatstate.BotChatState;
 import uz.osoncode.easygram.core.i18n.LocalizedReply;
 import uz.osoncode.easygram.core.stereotype.BotController;
+
+import java.util.stream.Collectors;
 
 @BotController
 @BotChatState({"AWAITING_NAME", "AWAITING_PHONE", "AWAITING_CITY"})
@@ -375,7 +413,6 @@ public class RegistrationController {
     @BotCommand("/register")
     @BotChatState // empty — overrides class guard, accepts any state
     @BotForwardChatState("AWAITING_NAME")
-    @BotReplyMarkup("kb_cancel")
     public LocalizedReply startRegistration(User user) {
         return LocalizedReply.of("register.start");
     }
@@ -385,7 +422,6 @@ public class RegistrationController {
     @BotTextDefault
     @BotChatState("AWAITING_NAME")
     @BotForwardChatState("AWAITING_PHONE")
-    @BotReplyMarkup("kb_send_phone")
     public LocalizedReply collectName(@BotTextValue @NotBlank @Size(min = 2, max = 50) String name) {
         // {0} in the bundle string is replaced with the user's name
         return LocalizedReply.of("register.name.saved", name);
@@ -400,7 +436,6 @@ public class RegistrationController {
     @BotContact
     @BotChatState("AWAITING_PHONE")
     @BotForwardChatState("AWAITING_CITY")
-    @BotReplyMarkup("kb_cancel")
     public LocalizedReply collectPhone(Contact contact) {
         return LocalizedReply.of("register.phone.saved", contact.getPhoneNumber());
     }
@@ -410,13 +445,12 @@ public class RegistrationController {
     /**
      * Fires only when the user types a valid international phone number.
      *
-     * @BotTextPattern matches before @BotTextDefault (the fallback below),
+     * @BotTextPattern is tried before @BotTextDefault (the fallback below),
      * so no if/else is needed in application code.
      */
     @BotTextPattern("^\\+\\d{7,15}$")
     @BotChatState("AWAITING_PHONE")
     @BotForwardChatState("AWAITING_CITY")
-    @BotReplyMarkup("kb_cancel")
     public LocalizedReply collectPhone(@BotTextValue String phone) {
         return LocalizedReply.of("register.phone.saved", phone);
     }
@@ -429,7 +463,6 @@ public class RegistrationController {
      */
     @BotTextDefault
     @BotChatState("AWAITING_PHONE")
-    @BotReplyMarkup("kb_send_phone")
     public LocalizedReply invalidPhone() {
         return LocalizedReply.of("register.phone.invalid");
     }
@@ -473,10 +506,13 @@ public class RegistrationController {
     /**
      * The "btn.cancel" bundle key is resolved in the user's locale at match time,
      * so this single annotation covers Cancel / Bekor qilish / Отмена.
+     * @BotOrder(0) makes it win over the @BotTextDefault handlers of the same state,
+     * which also match the button text.
      */
     @BotReplyButton("btn.cancel")
     @BotClearChatState
     @BotClearMarkup
+    @BotOrder(0)
     public LocalizedReply onCancelButton() {
         return LocalizedReply.of("register.cancelled");
     }
@@ -492,12 +528,12 @@ Global commands available at **any** chat state. No class-level `@BotChatState` 
 ```java
 package uz.example.i18n;
 
-import lombok.RequiredArgsConstructor;
 import org.telegram.telegrambots.meta.api.objects.User;
 import uz.osoncode.easygram.core.bind.annotation.BotClearChatState;
 import uz.osoncode.easygram.core.bind.annotation.BotCommand;
 import uz.osoncode.easygram.core.bind.annotation.BotDefaultHandler;
 import uz.osoncode.easygram.core.chatstate.BotChatStateService;
+import uz.osoncode.easygram.core.i18n.BotMessageSource;
 import uz.osoncode.easygram.core.i18n.LocalizedReply;
 import uz.osoncode.easygram.core.model.BotRequest;
 import uz.osoncode.easygram.core.stereotype.BotController;
@@ -505,20 +541,29 @@ import uz.osoncode.easygram.core.stereotype.BotController;
 import java.util.Locale;
 
 @BotController
-@RequiredArgsConstructor
 public class GlobalController {
 
     private final BotChatStateService chatStateService;
+    private final BotMessageSource messageSource;
+
+    public GlobalController(BotChatStateService chatStateService, BotMessageSource messageSource) {
+        this.chatStateService = chatStateService;
+        this.messageSource = messageSource;
+    }
 
     /**
-     * /start — welcome message using LocalizedReply.
+     * /start — welcome message composed from three bundle keys with BotMessageSource.
      *
-     * The `welcome.full` bundle key contains the full welcome text with a single {0} placeholder
-     * for the user's first name, avoiding the need for LocalizedTemplate's multi-key composition.
+     * getMessage(key, request, args...) resolves the key in the request's locale;
+     * welcome.title receives the user's first name as {0}.
      */
     @BotCommand("/start")
-    public LocalizedReply onStart(User user) {
-        return LocalizedReply.of("welcome.full", user.getFirstName());
+    public String onStart(User user, BotRequest request) {
+        return messageSource.getMessage("welcome.title", request, user.getFirstName())
+                + "\n\n"
+                + messageSource.getMessage("welcome.body", request)
+                + "\n\n"
+                + messageSource.getMessage("welcome.commands", request);
     }
 
     /**
@@ -618,7 +663,7 @@ The framework tries `@BotTextPattern` first; only unmatched text falls through t
 
 ### `@BotReplyButton("btn.cancel")` auto-matches in all languages
 
-With `core-i18n` on the classpath, `@BotReplyButton` values are treated as **message bundle keys**, not literal strings. The framework resolves `btn.cancel` in the user's current locale before comparing it to the incoming text. A single annotation therefore matches:
+With `easygram.i18n.enabled: true`, `@BotReplyButton` values are treated as **message bundle keys**, not literal strings. The framework resolves `btn.cancel` in the user's current locale before comparing it to the incoming text. A single annotation therefore matches:
 
 - ` Cancel` (English)
 - ` Bekor qilish` (Uzbek)
@@ -626,7 +671,7 @@ With `core-i18n` on the classpath, `@BotReplyButton` values are treated as **mes
 
 ### `LocalizedReply` for all message types
 
-All replies in this example — including the wizard summary — use `LocalizedReply`. Each bundle key contains a complete, self-contained message string. Positional args use standard Java `MessageFormat` `{n}` tokens:
+All replies in this example except `/start` — including the wizard summary — use `LocalizedReply`; `/start` builds its text with `BotMessageSource` (Step 7). Each bundle key contains a complete, self-contained message string. Positional args use standard Java `MessageFormat` `{n}` tokens:
 
 ```java
 return LocalizedReply.of("register.complete", name, phone, city);
@@ -698,18 +743,29 @@ present. `spring-boot-starter-validation` is already a transitive dependency of 
 
 ---
 
+## Running the sample
 
+The samples resolve Easygram `0.1.0` from Maven Central, so no local library build is needed:
 
 ```bash
-# 1. Build and install the library modules
-mvn clean install -DskipTests -Dmaven.javadoc.skip=true
-
-# 2. Run the sample
 cd samples/i18n-registration-bot
-TELEGRAM_BOT_TOKEN=<your-token> mvn spring-boot:run
+BOT_TOKEN=<your-token> mvn spring-boot:run
 ```
 
+To run the sample against local changes to the library, install it first with `mvn install -DskipTests`
+from the repository root.
+
 Or set the token directly in `application.yml` (for local development only — don't commit tokens).
+
+To run it in Docker with Prometheus (port 9090) and Grafana (port 3000, `admin` / `admin`), build
+the jar first — the image is built from `target/*.jar` — then start the compose file:
+
+```bash
+# from the repository root
+mvn -f samples/pom.xml -pl i18n-registration-bot package -DskipTests
+cd samples/i18n-registration-bot
+BOT_TOKEN=<your-token> docker compose up --build
+```
 
 Once running, open a chat with your bot and try:
 

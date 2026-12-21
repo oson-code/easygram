@@ -37,7 +37,7 @@ Cancel via `/cancel` or Cancel button is available at every step.
 <dependency>
     <groupId>uz.osoncode.easygram</groupId>
     <artifactId>spring-boot-starter</artifactId>
-    <version>0.0.7</version>
+    <version>0.1.0</version>
 </dependency>
 ```
 
@@ -77,27 +77,27 @@ Declare a reusable keyboard using `@BotConfiguration` and `@BotMarkup`:
 
 ```java
 @BotConfiguration
-@RequiredArgsConstructor
-@Slf4j
 public class RegistrationMarkups {
-
-    private final BotKeyboardFactory botKeyboardFactory;
 
     /**
      * @BotMarkup methods support any parameter resolvable by the argument resolver system.
-     * User, BotRequest, Locale, and custom types are all valid — resolved at creation time.
+     * User, BotRequest, Locale, and custom types are all valid — resolved for each request
+     * that uses the keyboard.
      */
     @BotMarkup("kb_cancel")
     public ReplyKeyboard cancelKeyboard(User user) {
-        log.info("Building cancel keyboard for user: {}", user.getUserName());
         return ReplyKeyboardMarkup.builder()
-                .keyboardRow(new KeyboardRow(" Cancel"))
+                .keyboardRow(new KeyboardRow("❌ Cancel"))
                 .resizeKeyboard(true)
                 .oneTimeKeyboard(true)
                 .build();
     }
 }
 ```
+
+The button text must equal the `@BotReplyButton` value below exactly. This bot does not enable
+i18n, so it uses a literal label; `BotKeyboardFactory` is only available with
+`easygram.i18n.enabled: true` (see the [i18n Registration Bot](./i18n-registration-bot)).
 
 ## Global Commands Controller
 
@@ -241,8 +241,8 @@ public class RegistrationFlowController {
 
     // Cancel button
 
-    /** " Cancel" button tap during any registration step. */
-    @BotReplyButton(" Cancel")
+    /** "❌ Cancel" button tap during any registration step. */
+    @BotReplyButton("❌ Cancel")
     @BotClearChatState
     @BotClearMarkup
     public String onCancel() {
@@ -290,7 +290,10 @@ When the user is in `AWAITING_NAME` and sends text:
 
 When the user has no state and sends `/register`:
 
-1. **Tier 1** — `startRegistration` has `@BotChatState` with empty array, meaning "any state" → matches
+1. **Tier 1** — no match (no state is set, and `@BotTextDefault` never receives `/` commands anyway)
+2. **Tier 2 (specific handlers)** — `startRegistration` matches. Its empty method-level
+   `@BotChatState` overrides the class-level restriction, so it is registered as an ordinary,
+   state-agnostic handler and matches in any state — including none.
 
 When the user has no state and sends text:
 

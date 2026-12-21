@@ -13,6 +13,13 @@ gateway. A downstream Kafka consumer service handles the actual processing.
 
 **Full source:** [`samples/longpolling-as-producer`](https://github.com/oson-code/easygram/tree/main/samples/longpolling-as-producer)
 
+:::note The sample publishes to RabbitMQ
+The sample's `application.yml` sets `producer.type: RABBIT`, and its `docker-compose.yml` starts
+RabbitMQ. To follow this page with Kafka, set `type: KAFKA` and start a Kafka broker on
+`localhost:9092` — for example with the compose file of `samples/webhook-as-producer`, which
+publishes to Kafka. The sample declares both `spring-kafka` and `spring-boot-starter-amqp`.
+:::
+
 ## Architecture
 
 ```
@@ -40,9 +47,18 @@ BotUpdatePublishingFilter → Kafka topic "easygram-updates"
 <dependency>
     <groupId>uz.osoncode.easygram</groupId>
     <artifactId>spring-boot-starter</artifactId>
-    <version>0.0.7</version>
+    <version>0.1.0</version>
+</dependency>
+
+<!-- Required: spring-kafka is optional in messaging-api -->
+<dependency>
+    <groupId>org.springframework.kafka</groupId>
+    <artifactId>spring-kafka</artifactId>
 </dependency>
 ```
+
+Without `spring-kafka` on the classpath no publisher is created, and the application logs a
+warning at startup that updates are not forwarded to any broker.
 
 ### application.yml
 
@@ -157,8 +173,9 @@ Each update is serialized as a JSON string using the configured `ObjectMapper`:
 }
 ```
 
-**Kafka message key**: `update_id` as a string. This enables partition ordering per update ID
-when using a custom key-based partitioner.
+**Kafka message key**: `update_id` as a string. Every update has a different key, so with more than
+one partition the default partitioner spreads the updates of one chat across partitions, and
+consumers may process them out of order.
 
 ## Downstream Consumer
 
@@ -185,12 +202,12 @@ See the [Kafka Consumer Guide](../transports/kafka-consumer-guide) for full conf
 
 ## RabbitMQ Variant
 
-Switch to RabbitMQ by changing two properties:
+Switch to RabbitMQ by adding `spring-boot-starter-amqp` to the dependencies and changing the
+producer type:
 
 ```yaml
 easygram:
   messaging:
-    type: PRODUCER
     producer:
       type: RABBIT    # was: KAFKA
     rabbit:
@@ -209,26 +226,37 @@ spring:
 
 ## Running with Docker Compose
 
-The `samples/producer-bot` module provides ready-to-use compose files with Bitnami KRaft
-(no ZooKeeper). For a minimal custom setup:
+The `samples/producer-bot` module provides ready-to-use compose files with Apache Kafka in KRaft
+mode (no ZooKeeper). For a minimal custom setup:
 
 ```yaml
 services:
   kafka:
-    image: bitnami/kafka:latest
+    image: apache/kafka:3.9.1
     environment:
-      KAFKA_CFG_NODE_ID: "1"
-      KAFKA_CFG_PROCESS_ROLES: controller,broker
-      KAFKA_CFG_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
-      KAFKA_CFG_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
-      KAFKA_CFG_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
-      KAFKA_CFG_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
-      KAFKA_CFG_CONTROLLER_LISTENER_NAMES: CONTROLLER
-    ports: ["9092:9092"]
+      KAFKA_NODE_ID: "1"
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      # Single broker: internal topics must use replication factor 1.
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
 
   bot:
     image: my-kafka-producer-bot:latest
-    depends_on: [kafka]
+    depends_on:
+      kafka:
+        condition: service_healthy
     environment:
       easygram.token: "${BOT_TOKEN}"
       easygram.messaging.forward-only: "true"
@@ -241,14 +269,21 @@ See [Docker Producer Bot](./producer-bot) for the full production-ready module.
 
 ## Error Handling
 
-- If Kafka is unavailable and retries are exhausted, the exception is logged and the update is
-  dropped. The long-polling offset still advances — the update is not retried.
-- For guaranteed delivery configure a Dead-Letter Topic (DLT):
+- The publisher hands each record to `KafkaTemplate.send()` without waiting for the broker's
+  acknowledgement. If Kafka is unavailable and the producer's retries are exhausted, Spring Kafka
+  logs the failure and the update is dropped. The long-polling offset still advances — the update
+  is not retried.
+- An exception thrown by the publish call itself is logged at `ERROR` and processing continues.
+  With `easygram.messaging.fail-on-publish-error: true` it is rethrown instead, so it reaches your
+  `@BotExceptionHandler` methods; with the webhook transport an unhandled failure answers
+  HTTP 500 and Telegram redelivers the update.
+- Tune the producer's durability with the standard Spring Kafka properties:
 
 ```yaml
 spring:
   kafka:
     producer:
+      acks: all
       retries: 5
 ```
 

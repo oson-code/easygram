@@ -46,18 +46,21 @@ cp .env.example .env
 ### 3. Start with Kafka
 
 ```bash
-docker compose -f docker-compose.kafka.yml up
+docker compose -f docker-compose.kafka.yml up --build
 ```
 
+`--build` builds the bot image from the module's `Dockerfile`, so the container runs the code in
+your checkout.
+
 This starts:
-- **Kafka** (Bitnami KRaft — no ZooKeeper) on port 9092
+- **Kafka** (`apache/kafka:3.9.1`, KRaft — no ZooKeeper), reachable inside the compose network as `kafka:9092`
 - **Kafka UI** at [http://localhost:8090](http://localhost:8090)
 - **Bot** — long-polling, forwarding updates to topic `easygram-updates`
 
 ### 4. Start with RabbitMQ
 
 ```bash
-docker compose -f docker-compose.rabbit.yml up
+docker compose -f docker-compose.rabbit.yml up --build
 ```
 
 This starts:
@@ -66,8 +69,10 @@ This starts:
 
 ## Configuration
 
-All configuration is passed as Spring property names in the compose file's `environment`
-block. Override any value in your `.env` file.
+All configuration is passed to the container as Spring property names: the compose file's
+`environment` block sets the broker settings, and `.env` (loaded with `env_file`) holds the token
+and anything the compose file does not set, such as the webhook settings. When a property appears
+in both, the `environment` block wins, so change those values in the compose file.
 
 ### Kafka Defaults
 
@@ -105,17 +110,27 @@ easygram.update.webhook.url=https://your-domain.com/webhook
 easygram.update.webhook.secret-token=your-webhook-secret
 ```
 
-Then expose port 8080 in the compose file and configure your reverse proxy or TLS terminator.
+Both compose files already publish port 8080; point your reverse proxy or TLS terminator at it.
 
 ## Application Code
 
-The application class contains no controllers — framework defaults handle everything:
+The module contains no controllers — framework defaults handle everything. Besides `main`, the
+application class only declares an `EasygramOkHttpClientProvider` bean with custom HTTP timeouts:
 
 ```java
 @SpringBootApplication
 public class ProducerBotApplication {
     public static void main(String[] args) {
         SpringApplication.run(ProducerBotApplication.class, args);
+    }
+
+    @Bean
+    public EasygramOkHttpClientProvider botOkHttpClientProvider() {
+        return () -> new OkHttpClient.Builder()
+                .connectTimeout(Duration.ofSeconds(30))
+                .readTimeout(Duration.ofMinutes(1))
+                .writeTimeout(Duration.ofSeconds(30))
+                .build();
     }
 }
 ```
@@ -126,7 +141,7 @@ The bot uses `logback-spring.xml` with MDC-aware patterns. Every log line for a 
 automatically includes:
 
 ```
-[upd:12345678] [chat:987654321] [uid:111222333] [transport:LONG_POLLING]
+[LONG_POLLING upd=12345678 chat=987654321 user=111222333]
 ```
 
 This makes it easy to trace a specific update through your logs when debugging.
