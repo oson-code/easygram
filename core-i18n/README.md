@@ -11,9 +11,14 @@ Already included transitively through the starter. To add it explicitly:
 <dependency>
     <groupId>uz.osoncode.easygram</groupId>
     <artifactId>core-i18n</artifactId>
-    <version>0.0.5</version>
+    <version>0.1.0</version>
 </dependency>
 ```
+
+> Being on the classpath is not enough: every bean of this module is registered only when
+> `easygram.i18n.enabled: true` is set. Without it, `BotMessageSource` and `BotKeyboardFactory`
+> cannot be injected, `Locale` parameters are not resolved, and `@BotReplyButton` /
+> `@BotInlineQuery` values are matched as plain text.
 
 ---
 
@@ -105,16 +110,18 @@ public class GreetingHandler {
 
 | Method | Description |
 |--------|-------------|
-| `getMessage(code, request, args...)` | Resolve using user's locale from request |
-| `getMessage(code, locale, args...)` | Resolve with explicit locale |
-| `getOrDefault(code, default, request, args...)` | Silent fallback — no exception if key missing |
+| `getMessage(code, request, args...)` | Resolve using user's locale from request; a missing key logs a `WARN` and returns the key itself |
+| `getMessage(code, locale, args...)` | Resolve with explicit locale (same missing-key fallback) |
+| `getOrDefault(code, default, request, args...)` | Returns `default` when the key is missing, without a warning |
 | `resolveLocale(request)` | Return the resolved `Locale` for the request |
+
+Arguments are formatted with Java `MessageFormat` (`{0}`, `{1}`, …).
 
 ---
 
 ## Locale Injection
 
-Inject `Locale` directly into any handler method parameter — the framework resolves it automatically from `user.getLanguageCode()`:
+Inject `Locale` directly into any handler method parameter — the framework resolves it with the active `BotLocaleResolver` (by default from `user.getLanguageCode()`). `BotLocaleSetterFilter` also sets Spring's `LocaleContextHolder` for the duration of each update:
 
 ```java
 @BotCommand("/start")
@@ -137,6 +144,9 @@ public String onStart(User user, Locale locale) {
 
 Inline buttons carry locale-independent `callbackData` — use these when you need locale-independent handler matching.
 
+`row(String...)` treats every string as a message key and uses **the same key as the callback
+data**. To choose the callback data yourself, build the buttons with `inlineButton(key, callbackData, request)`:
+
 ```java
 @BotController
 @RequiredArgsConstructor
@@ -148,9 +158,11 @@ public class MenuHandler {
     @BotCommand("/menu")
     public SendMessage sendMenu(Update update, BotRequest request) {
         InlineKeyboardMarkup kb = keyboards.inline(request)
-            .row("btn.yes", "cb_yes",  "btn.no",  "cb_no")    // (messageKey, callbackData) pairs
-            .row("btn.cancel", "cb_cancel")
+            .row(keyboards.inlineButton("btn.yes", "cb_yes", request),   // (messageKey, callbackData)
+                 keyboards.inlineButton("btn.no", "cb_no", request))
+            .row(keyboards.inlineButton("btn.cancel", "cb_cancel", request))
             .build();
+        // .row("btn.yes", "btn.no") would use "btn.yes" / "btn.no" as the callback data
 
         return SendMessage.builder()
             .chatId(update.getMessage().getChatId())
@@ -173,20 +185,27 @@ ReplyKeyboardMarkup kb = keyboards.reply(request)
     .build();
 ```
 
+For `@BotDynamicCallbackQuery` handlers, `dynamicInlineButton(key, payload, request)` and the
+builder's `dynamicRow(...)` store a `BotDynamicCallbackData` payload through
+`BotDynamicCallbackQueryService` and use a generated key as the callback data.
+
 ---
 
 ## Handling Reply Button Presses
 
 ### Option 1 — `@BotReplyButton` (recommended with i18n)
 
-`@BotReplyButton` lives in `core` and works in two modes depending on whether `core-i18n` is present:
+`@BotReplyButton` (annotation in `core-api`, matched by `core`) works in two modes depending on whether i18n is enabled:
 
-| Classpath | `value()` treated as | Matching |
+| Configuration | `value()` treated as | Matching |
 |-----------|---------------------|---------|
-| `core` only | Exact text strings | `"Yes"`, `"Да"`, `"Ha"` listed explicitly |
-| `core` + `core-i18n` | Message-bundle keys | Resolved per user locale automatically |
+| `core-i18n` absent, or `easygram.i18n.enabled` not `true` | Exact text strings | `"Yes"`, `"Да"`, `"Ha"` listed explicitly |
+| `core-i18n` + `easygram.i18n.enabled: true` | Message-bundle keys | Resolved per user locale automatically |
 
-**Without `core-i18n`** — exact text matching:
+`@BotInlineQuery` values follow the same rule: with i18n enabled they are message keys compared with
+the inline query text in the user's locale.
+
+**Without i18n** — exact text matching:
 ```java
 @BotReplyButton({"Yes", "Да", "Ha"})
 public String onYes(BotRequest request) {
@@ -194,7 +213,7 @@ public String onYes(BotRequest request) {
 }
 ```
 
-**With `core-i18n`** — message-key matching (single annotation covers all languages):
+**With i18n enabled** — message-key matching (single annotation covers all languages):
 ```java
 @BotReplyButton("btn.yes")
 public String onYes(BotRequest request) {
@@ -255,91 +274,42 @@ public BotLocaleResolver botLocaleResolver(UserRepository users) {
 }
 ```
 
-The default resolver reads `user.getLanguageCode()` from the Telegram `User` object and falls back to `easygram.i18n.default-locale`.
+The default resolver (`UserLanguageCodeLocaleResolver`) reads `user.getLanguageCode()` from the Telegram `User` object and falls back to `easygram.i18n.default-locale` when the code is absent or not a valid language tag.
 
 ---
 
-## LocalizedTemplate — Zero-boilerplate i18n Returns with Mixed Content
+## Configuration Properties
 
-`LocalizedTemplate` is a return type that lets handler methods reply with a
-**template string** containing message-bundle keys and positional arguments.
-The framework resolves everything and sends the resulting text automatically — no
-`BotMessageSource` injection required. This is ideal when you need **mixed literal text, multiple message keys, and formatting arguments** in a single response.
+| Property | Default | Description |
+|---|---|---|
+| `easygram.i18n.enabled` | `false` | **Must be `true`** to register any bean of this module |
+| `easygram.i18n.default-locale` | `en` | Fallback locale (BCP 47 tag) when the user's language code is missing or invalid |
 
-### Template syntax
+Message bundles themselves are configured with Spring Boot's `spring.messages.*` properties.
 
-| Token | Meaning |
-|-------|---------|
-| `${key}` | Resolved from the message bundle in the user's locale via `BotMessageSource` |
-| `#{index}` | Replaced with `args[index]` (0-based positional argument) |
+## Registered Beans
 
-### Usage
+With `easygram.i18n.enabled: true`, `BotI18nAutoConfiguration` registers the following beans, each
+replaceable by declaring your own bean of the same type:
 
-```java
-@BotController
-public class GreetingHandler {
-
-    // Single bundle key
-    @BotCommand("/help")
-    public LocalizedTemplate onHelp() {
-        return LocalizedTemplate.of("${help.text}");
-    }
-
-    // Key + positional argument
-    @BotCommand("/start")
-    public LocalizedTemplate onStart(User user) {
-        return LocalizedTemplate.of("${welcome} #{0}!", user.getFirstName());
-    }
-
-    // Mix of literal text, multiple keys and arguments
-    @BotCommand("/info")
-    public LocalizedTemplate onInfo(User user) {
-        return LocalizedTemplate.of("${hello} #{0}, ${how.are.you}?", user.getFirstName());
-    }
-}
-```
-
-Message bundle:
-```properties
-# bot.properties
-welcome       = Welcome,
-hello         = Hello
-how.are.you   = how are you
-help.text     = Here is the help text.
-```
-
-A Russian user calling `/start` with first name "Ivan" receives: `"Добро пожаловать, Ivan!"` — the `${welcome}` key is resolved in their locale, `#{0}` is replaced with the argument.
-
-### Compare with BotMessageSource
-
-```java
-// Before — manual injection
-@BotCommand("/start")
-public String onStart(BotRequest request, User user) {
-    return messages.getMessage("welcome", request) + " " + user.getFirstName() + "!";
-}
-
-// After — LocalizedTemplate
-@BotCommand("/start")
-public LocalizedTemplate onStart(User user) {
-    return LocalizedTemplate.of("${welcome} #{0}!", user.getFirstName());
-}
-```
-
-> `LocalizedTemplate` is registered via `BotLocalizedTemplateReturnTypeHandler` in
-> `BotI18nAutoConfiguration`. It is available as long as `core-i18n` is on the classpath
-> (already included transitively through `spring-boot-starter`).
+| Bean | Purpose |
+|---|---|
+| `BotLocaleResolver` (`UserLanguageCodeLocaleResolver`) | Resolves the user's `Locale` |
+| `BotMessageSource` | Locale-aware wrapper around Spring's `MessageSource` |
+| `BotLocaleArgumentResolver` | Injects `Locale` handler parameters |
+| `BotLocaleSetterFilter` | Sets `LocaleContextHolder` per update (filter order `Integer.MIN_VALUE + 100`) |
+| `BotKeyboardFactory` | Builds localised inline and reply keyboards |
+| `BotReplyButtonMatcher` / `BotInlineQueryMatcher` | Match `@BotReplyButton` / `@BotInlineQuery` values as message keys |
+| `BotLocalizedReplyReturnTypeHandler` | Handles `LocalizedReply` return values |
 
 ---
 
-## LocalizedReply — Simple Message-Key Lookup
+## LocalizedReply — Message-Key Replies
 
-`LocalizedReply` is a lightweight return type for responses that consist of a **single message-bundle key**
-with optional formatting arguments. Use this when your entire response is just one translated message,
-without needing mixed template syntax or multiple keys.
-
-Unlike `LocalizedTemplate`, `LocalizedReply` does not support `${key}` token syntax — the key is resolved
-directly from the message bundle, and arguments are passed through.
+`LocalizedReply` is a return type for responses that consist of a **single message-bundle key**
+with optional formatting arguments. The key is resolved in the user's locale through `BotMessageSource`
+and the arguments are substituted with Java `MessageFormat` (`{0}`, `{1}`, …) — no `BotMessageSource`
+injection required.
 
 ### Usage
 
@@ -385,25 +355,56 @@ status.ready      = Tizim buyruqlarni qabul qilishga tayyordir.
 
 A Russian user calling `/start` receives: `"Добро пожаловать, Иван!"` (assuming the message is translated).
 
+`LocalizedReply` offers the same options as `PlainReply` from `core-api`: attach a keyboard with
+`withMarkup("id")`, `withMarkup("id", params)` or `withKeyboard(keyboard)`, remove it with
+`removeMarkup()`, edit the callback's message with `withEditMessage()`, answer a callback query with
+`asAnswerCallbackQuery()` / `withCallbackAlert()`, and set the parse mode with `withParseMode(...)` or
+`@BotParseMode`. A builder is available too:
+
+```java
+return LocalizedReply.builder()
+        .key("welcome.message")
+        .args(user.getFirstName())
+        .markupId("main_menu")
+        .build();
+```
+
+### Several keys in one message
+
+`LocalizedReply` resolves one key. To combine several keys or add literal text, resolve them with
+`BotMessageSource` and return a `String` (or `PlainReply`):
+
+```java
+@BotCommand("/info")
+public String onInfo(BotRequest request, User user) {
+    return messages.getMessage("hello", request) + " " + user.getFirstName() + ", "
+            + messages.getMessage("how.are.you", request) + "?";
+}
+```
+
+> `LocalizedTemplate` (with its `${key}` / `#{0}` syntax) was removed in 0.0.6 — see the
+> [0.0.5 → 0.0.6 migration guide](../docs/docs/migration/0.0.5-to-0.0.6.md). Move each template into
+> a single bundle entry with `{0}` placeholders and return `LocalizedReply`.
+
 ### When to Use
 
 | Use Case | Best Option |
 |----------|-------------|
 | Single message key only | `LocalizedReply` |
 | Key + arguments | `LocalizedReply` |
-| Multiple keys + mixed text | `LocalizedTemplate` |
-| Literal text (no i18n) | `PlainTextTemplate` |
+| Multiple keys + mixed text | `BotMessageSource` + `String` / `PlainReply` |
+| Literal text (no i18n) | `PlainReply` (or `String`) |
 
-> `LocalizedReply` is registered via `BotLocalizedReplyReturnTypeHandler` in
-> `BotI18nAutoConfiguration`. It is available as long as `core-i18n` is on the classpath.
+> `LocalizedReply` is handled by `BotLocalizedReplyReturnTypeHandler`, which
+> `BotI18nAutoConfiguration` registers when `easygram.i18n.enabled: true`.
 
 ---
 
-## PlainTextTemplate — Non-i18n Formatted Text
+## PlainReply — Non-i18n Formatted Text
 
-`PlainTextTemplate` is for responses that should **not be translated**. The template string is used as-is
-with standard `String.format()` support if arguments are provided. Use this when you need to send literal text
-that doesn't belong in the message bundles.
+For responses that should **not be translated**, return `PlainReply` from `core-api` (no `core-i18n`
+needed). The text is sent as-is; when arguments are given it is formatted with Java `MessageFormat`
+(`{0}`, `{1}`, …).
 
 ### Usage
 
@@ -413,43 +414,24 @@ public class InfoHandler {
 
     // Plain literal text
     @BotCommand("/version")
-    public PlainTextTemplate onVersion() {
-        return PlainTextTemplate.of("Bot version: 1.0.0");
+    public PlainReply onVersion() {
+        return PlainReply.of("Bot version: 1.0.0");
     }
 
-    // With String.format() arguments
+    // With MessageFormat arguments ({0,number,#} prints IDs without digit grouping)
     @BotCommand("/debug")
-    public PlainTextTemplate onDebug(BotRequest request) {
-        return PlainTextTemplate.of(
-            "User ID: %d, Chat ID: %d",
-            request.getUser().getId(),
-            request.getMessage().getChatId()
-        );
-    }
-
-    // Literal text with dynamic content
-    @BotCommand("/show-stats")
-    public PlainTextTemplate onShowStats(long count) {
-        return PlainTextTemplate.of("Total items processed: %d", count);
+    public PlainReply onDebug(User user, Chat chat) {
+        return PlainReply.of("User ID: {0,number,#}, Chat ID: {1,number,#}", user.getId(), chat.getId());
     }
 }
 ```
 
-### When to Use
-
-| Use Case | Best Option |
-|----------|-------------|
-| Translatable message | `LocalizedReply` or `LocalizedTemplate` |
-| Debug info, system messages, timestamps | `PlainTextTemplate` |
-| Literal text with no formatting | `PlainTextTemplate` |
-| User-provided content (IDs, names from DB) | `PlainTextTemplate` |
-
-> `PlainTextTemplate` is registered via `BotPlainTextTemplateReturnTypeHandler` in
-> `CoreAutoConfiguration`. It is available in the `core` module and does not require `core-i18n`.
+> `PlainTextTemplate` (with `String.format` syntax) was removed in 0.0.6 — use `PlainReply` with
+> `{0}` placeholders. `PlainReply` is handled by `BotPlainReplyReturnTypeHandler` in `core`.
 
 ---
 
 ## See Also
 
-- [Root README — Internationalisation section](../README.md#internationalisation-i18n)
+- [Root README — Internationalisation section](../README.md#-internationalisation-i18n)
 - [spring-boot-starter/README.md](../spring-boot-starter/README.md) — includes `core-i18n` transitively
