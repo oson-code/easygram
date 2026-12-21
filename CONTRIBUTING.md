@@ -246,8 +246,12 @@ a manual approval step. It needs four secrets (repository or environment):
 | `MAVEN_GPG_PASSPHRASE` | Passphrase of that key |
 
 The key's public part must be on a public key server (e.g. `gpg --keyserver keys.openpgp.org --send-keys <key-id>`).
-Run the workflow by hand (Actions → Release → Run workflow) for a **dry run**: it builds and signs
-with the real secrets but uploads nothing.
+Running the workflow by hand (Actions → Release → Run workflow) never publishes:
+
+- **validate** (default): signs, uploads the bundle to the Central Portal, waits until Central has
+  validated it (signatures, POM metadata, sources, javadoc), then drops the deployment. Use it to
+  test the secrets and the artifacts before a release.
+- **dry-run**: builds and signs only; nothing is uploaded.
 
 To release from a workstation instead: `mvn -P release deploy`, with a `central` server holding the
 user token in `~/.m2/settings.xml` and the key in the local GPG keyring. Add
