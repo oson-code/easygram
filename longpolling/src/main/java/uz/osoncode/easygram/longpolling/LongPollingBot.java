@@ -2,6 +2,7 @@ package uz.osoncode.easygram.longpolling;
 
 import lombok.SneakyThrows;
 import lombok.extern.slf4j.Slf4j;
+import okhttp3.OkHttpClient;
 import org.springframework.beans.factory.DisposableBean;
 import org.springframework.beans.factory.InitializingBean;
 import org.telegram.telegrambots.longpolling.BotSession;
@@ -23,6 +24,7 @@ import uz.osoncode.easygram.longpolling.provider.EasygramGetUpdatesGeneratorProv
 import uz.osoncode.easygram.longpolling.provider.EasygramScheduledExecutorServiceProvider;
 
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
@@ -51,6 +53,9 @@ import java.util.function.Function;
  */
 @Slf4j
 public class LongPollingBot extends Bot implements InitializingBean, DisposableBean {
+
+    /** Extra time on top of the {@code getUpdates} timeout before the HTTP read gives up. */
+    private static final int POLL_TIMEOUT_MARGIN_SECONDS = 15;
 
     private final EasygramObjectMapperProvider objectMapperProvider;
     private final EasygramOkHttpClientProvider okHttpClientProvider;
@@ -124,7 +129,7 @@ public class LongPollingBot extends Bot implements InitializingBean, DisposableB
 
         botSession = new BotSession(
                 objectMapperProvider.provide(),
-                okHttpClientProvider.provide(),
+                ensureReadTimeout(okHttpClientProvider.provide(), pollTimeoutSeconds()),
                 scheduledExecutorService,
                 botProperties.token(),
                 telegramUrlProvider::provide,
@@ -134,6 +139,46 @@ public class LongPollingBot extends Bot implements InitializingBean, DisposableB
         );
         botSession.start();
         log.info("Telegram long polling bot session started");
+    }
+
+    /**
+     * Returns the long-poll timeout (seconds) that {@code GetUpdates} requests ask Telegram to
+     * hold the connection for, as produced by the configured generator.
+     */
+    private int pollTimeoutSeconds() {
+        GetUpdates probe = getUpdatesGenerator.apply(0);
+        return Objects.nonNull(probe) && Objects.nonNull(probe.getTimeout()) ? probe.getTimeout() : 0;
+    }
+
+    /**
+     * Returns a client whose read (and call) timeout outlasts a long-poll request.
+     *
+     * <p>Telegram holds a {@code getUpdates} request open for up to {@code pollTimeoutSeconds}
+     * when there are no updates. A client that gives up earlier — OkHttp's default read timeout is
+     * 10&nbsp;s, while the default poll timeout is 50&nbsp;s — fails every idle poll, and the
+     * session's back-off then grows to minutes, delaying updates. When the client's timeout is too
+     * short, a derived client (sharing the connection pool, dispatcher and interceptors) with a
+     * timeout of {@code pollTimeoutSeconds + 15 s} is returned; otherwise the client is returned
+     * unchanged. A timeout of {@code 0} means "no timeout" and is left alone.</p>
+     *
+     * @param client             the configured client
+     * @param pollTimeoutSeconds the {@code getUpdates} timeout in seconds
+     * @return a client suitable for long polling
+     */
+    static OkHttpClient ensureReadTimeout(OkHttpClient client, int pollTimeoutSeconds) {
+        long required = TimeUnit.SECONDS.toMillis(pollTimeoutSeconds + POLL_TIMEOUT_MARGIN_SECONDS);
+        boolean readTooShort = client.readTimeoutMillis() != 0 && client.readTimeoutMillis() < required;
+        boolean callTooShort = client.callTimeoutMillis() != 0 && client.callTimeoutMillis() < required;
+        if (!readTooShort && !callTooShort) {
+            return client;
+        }
+        log.info("OkHttpClient timeouts (read={} ms, call={} ms) are shorter than the long-poll timeout of {} s; "
+                 + "using {} ms for long polling", client.readTimeoutMillis(), client.callTimeoutMillis(),
+                pollTimeoutSeconds, required);
+        OkHttpClient.Builder builder = client.newBuilder();
+        if (readTooShort) builder.readTimeout(required, TimeUnit.MILLISECONDS);
+        if (callTooShort) builder.callTimeout(required, TimeUnit.MILLISECONDS);
+        return builder.build();
     }
 
     /**
