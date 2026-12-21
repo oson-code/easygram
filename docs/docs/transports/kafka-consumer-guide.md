@@ -11,6 +11,8 @@ The Kafka consumer transport lets your bot receive Telegram updates from an Apac
 
 This pattern decouples your processing logic from Telegram's API, enables horizontal scaling (multiple consumer instances on the same consumer group), and integrates naturally with event-driven architectures.
 
+**Full source:** [`samples/kafka-consumer-bot`](https://github.com/oson-code/easygram/tree/main/samples/kafka-consumer-bot) — run it together with [`samples/webhook-as-producer`](https://github.com/oson-code/easygram/tree/main/samples/webhook-as-producer), which publishes to Kafka.
+
 ## Architecture
 
 ```
@@ -75,11 +77,18 @@ easygram:
 spring:
   kafka:
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    consumer:
+      # A new consumer group starts at the end of the topic by default ("latest") and skips
+      # updates published before its first start. The sample reads from the beginning instead.
+      auto-offset-reset: earliest
 ```
 
 :::info Consumer transport
 When `easygram.update.transport=KAFKA_CONSUMER`, the bot receives updates from Kafka — not from
-Telegram directly. Long-polling and webhook transports are not started.
+Telegram directly. Long-polling and webhook transports are not started. The bot still calls
+`getMe` at startup and sends its replies straight to the Telegram Bot API, so it needs the same
+token as the producer. If `spring-kafka` is missing, startup fails because no consumer bot bean
+can be created.
 :::
 
 ## Configuration Reference
@@ -94,7 +103,7 @@ Telegram directly. Long-polling and webhook transports are not started.
 
 | Property | Required | Default | Description |
 |---|---|---|---|
-| `easygram.messaging.kafka.topic` | **Yes** | — | Kafka topic to consume updates from |
+| `easygram.messaging.kafka.topic` | No | `easygram-updates` | Kafka topic to consume updates from |
 | `easygram.messaging.kafka.group-id` | No | `easygram-bot` | Kafka consumer group ID |
 | `easygram.messaging.kafka.create-if-absent` | No | `true` | Auto-create topic if it does not exist |
 | `easygram.messaging.kafka.partitions` | No | `1` | Partitions for auto-created topic |
@@ -104,24 +113,41 @@ Telegram directly. Long-polling and webhook transports are not started.
 
 | Property | Required | Default | Description |
 |---|---|---|---|
-| `spring.kafka.bootstrap-servers` | **Yes** | — | Kafka broker address(es) |
+| `spring.kafka.bootstrap-servers` | No | `localhost:9092` | Kafka broker address(es) |
+| `spring.kafka.consumer.auto-offset-reset` | No | `latest` | Where a new consumer group starts reading |
+
+The record value is read as a string, so keep Spring Boot's default `StringDeserializer` for
+keys and values. The listener container is created by Easygram (bean `botKafkaListenerContainer`),
+so the `spring.kafka.listener.*` properties, which configure Spring Boot's own container factory,
+do not apply to it.
 
 ## Message Format
 
-The producer serialises each `Update` as JSON. The consumer expects the same format:
+The producer serialises each `Update` as JSON with the Bot API's snake_case field names, and uses
+`update_id` as the record key. The consumer expects the same format:
 
 ```json
 {
-  "updateId": 123456789,
+  "update_id": 123456789,
   "message": {
-    "messageId": 42,
+    "message_id": 42,
     "date": 1700000000,
     "chat": { "id": 987654321, "type": "private" },
-    "from": { "id": 111222333, "firstName": "Alice", "isBot": false },
+    "from": { "id": 111222333, "first_name": "Alice", "is_bot": false },
     "text": "Hello bot"
   }
 }
 ```
+
+## Error Handling
+
+`KafkaBotUpdateListener` logs a record that fails — malformed JSON, or an exception that no
+`@BotExceptionHandler` handled — and rethrows the exception to the listener container. The
+container then applies its error handler: Spring Kafka's default `DefaultErrorHandler` redelivers
+the record up to 9 more times without delay and then logs it and moves on. Each redelivery runs
+your handlers again, so replies they already sent may be sent again. To change this (back-off,
+dead-letter topic), declare your own `ConcurrentMessageListenerContainer` bean named
+`botKafkaListenerContainer`.
 
 ## Example Bot
 
@@ -150,22 +176,31 @@ public class KafkaConsumerBot {
 
 ## Docker Deployment
 
-The following `docker-compose.yml` uses **Bitnami Kafka in KRaft mode** (no ZooKeeper required):
+The following `docker-compose.yml` uses **Apache Kafka in KRaft mode** (no ZooKeeper required); the
+broker is reachable inside the compose network as `kafka:9092`:
 
 ```yaml
 services:
   kafka:
-    image: bitnami/kafka:latest
+    image: apache/kafka:3.9.1
     environment:
-      KAFKA_CFG_NODE_ID: "1"
-      KAFKA_CFG_PROCESS_ROLES: controller,broker
-      KAFKA_CFG_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
-      KAFKA_CFG_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
-      KAFKA_CFG_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
-      KAFKA_CFG_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
-      KAFKA_CFG_CONTROLLER_LISTENER_NAMES: CONTROLLER
-    ports:
-      - "9092:9092"
+      KAFKA_NODE_ID: "1"
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      # Single broker: internal topics must use replication factor 1.
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
 
   kafka-ui:
     image: provectuslabs/kafka-ui:latest
@@ -175,7 +210,8 @@ services:
       KAFKA_CLUSTERS_0_NAME: local
       KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
     depends_on:
-      - kafka
+      kafka:
+        condition: service_healthy
 
   bot:
     build: .
@@ -186,7 +222,8 @@ services:
       easygram.messaging.kafka.group-id: my-bot-group
       spring.kafka.bootstrap-servers: kafka:9092
     depends_on:
-      - kafka
+      kafka:
+        condition: service_healthy
     restart: unless-stopped
 ```
 
@@ -217,6 +254,17 @@ easygram:
       partitions: 3            # supports up to 3 concurrent consumer instances
       create-if-absent: true
 ```
+
+`create-if-absent` creates the topic only when it does not exist yet; an existing topic keeps its
+partition count.
+
+:::caution Ordering and chat state
+Records are keyed by `update_id`, so with several partitions the updates of one chat are spread
+across partitions and can be processed out of order, by different instances. The default
+`InMemoryBotChatStateService` is also local to each instance. For multi-step flows across
+instances, provide a shared `BotChatStateService`, and keep the topic at one partition if a chat's
+updates must be processed in order.
+:::
 
 ## Use Cases
 

@@ -17,7 +17,17 @@ The long-polling transport is the **default** and simplest way to run your bot. 
 4. Processes each update through your handler pipeline
 5. Calls `getUpdates` again immediately
 
+Polling starts from the application context lifecycle, after every handler, markup and exception
+handler has been registered, so updates that Telegram queued while the bot was offline are
+dispatched normally. When polling starts, the session calls `deleteWebhook`, so a bot that
+previously used the webhook transport can switch back without a manual step. The updates of one
+batch are processed concurrently on the bot's executor (`EasygramExecutorServiceProvider`, by
+default a pool of `max(2, CPU cores)` threads).
+
 ## Configuration
+
+The `longpolling` module is included in `spring-boot-starter`; without the starter, declare
+`uz.osoncode.easygram:longpolling:0.1.0`.
 
 Long-polling is the **default transport** — omit the `update` block entirely and your bot uses long-polling automatically.
 
@@ -49,6 +59,14 @@ easygram.token=${BOT_TOKEN}
 | `easygram.update.transport` | No | `LONG_POLLING` | Update delivery mechanism |
 | `easygram.update.long-polling.limit` | No | `100` | Max updates per `getUpdates` call (1–100) |
 | `easygram.update.long-polling.timeout-seconds` | No | `50` | Long-poll timeout in seconds (0 = short poll, no waiting) |
+
+:::note HTTP read timeout
+Telegram holds an idle `getUpdates` request open for up to `timeout-seconds`, while OkHttp's
+default read timeout is 10 s. When the read or call timeout of the configured `OkHttpClient` is
+shorter than `timeout-seconds` + 15 s, the bot polls with a copy of the client whose timeout is
+raised to that value (and logs it at `INFO`). You do not need a custom
+`EasygramOkHttpClientProvider` just to make long polling work.
+:::
 
 ## Advantages
 
@@ -123,11 +141,11 @@ mvn spring-boot:run
 
 **Dockerfile:**
 ```dockerfile
-FROM eclipse-temurin:17-jdk-alpine AS build
+FROM maven:3.9-eclipse-temurin-17 AS build
 WORKDIR /build
 COPY pom.xml .
 COPY src ./src
-RUN mvn -q install -DskipTests
+RUN mvn -q package -DskipTests
 
 FROM eclipse-temurin:17-jre-alpine
 RUN addgroup -S bot && adduser -S bot -G bot
@@ -160,11 +178,12 @@ BOT_TOKEN="your_token" docker compose up
 
 ## Production Considerations
 
-1. **State persistence** — Use Redis-backed `BotChatStateService` so state survives restarts
-2. **Health checks** — Expose Spring Actuator (`/actuator/health`) for orchestration platforms
-3. **Log correlation** — MDC keys `bot.update.id`, `bot.chat.id`, `bot.user.id` are set automatically; configure your Logback pattern to include them
-4. **Graceful shutdown** — Spring Boot handles `SIGTERM`; the bot library drains in-flight updates before stopping
-5. **Rate limits** — Telegram's `getUpdates` has generous limits; single-instance bots rarely hit them
+1. **State persistence** — The default `InMemoryBotChatStateService` loses state on restart; provide a persistent `BotChatStateService` bean (for example Redis-backed) so state survives restarts
+2. **Health checks** — Expose Spring Actuator (`/actuator/health`) for orchestration platforms; the bot health indicator comes from `core-observability`, which is optional in the starter and must be declared explicitly
+3. **Log correlation** — MDC keys `bot.update.id`, `bot.transport`, `bot.chat.id`, `bot.user.id` are set automatically; configure your Logback pattern to include them
+4. **Graceful shutdown** — Spring Boot handles `SIGTERM`; polling stops first, then updates already fetched get up to 30 seconds to finish before the executor is shut down
+5. **One poller per token** — Telegram serves `getUpdates` to one client at a time; run a single long-polling instance per bot token and use a webhook or a broker consumer transport to scale out
+6. **Rate limits** — Telegram's `getUpdates` has generous limits; single-instance bots rarely hit them
 
 ---
 
