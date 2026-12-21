@@ -79,7 +79,7 @@ public class WebhookController {
      *         {@code 413 Payload Too Large} if the body exceeds the limit,
      *         {@code 500 Internal Server Error} if the handler throws (Telegram will retry on 5xx)
      * @throws IOException if the request body cannot be read
-     * @since 0.0.7
+     * @since 0.1.0
      */
     @PostMapping("${easygram.update.webhook.path:/webhook}")
     public ResponseEntity<Void> receiveUpdate(HttpServletRequest request) throws IOException {

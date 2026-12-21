@@ -126,7 +126,7 @@ public class BotMethodHandler implements BotHandler {
      * @param order                   sort priority; lower values are checked first
      * @param hasChatStateRestriction {@code true} if this handler requires a specific chat state
      * @param catchAll                {@code true} if this handler is a catch-all for its update kind
-     * @since 0.0.7
+     * @since 0.1.0
      */
     public BotMethodHandler(Method method,
                             Object bean,

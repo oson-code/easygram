@@ -9,7 +9,7 @@ import java.util.Objects;
  * Package-private helper that picks the {@link Message} carried by an {@link Update}.
  *
  * @author Islom Mirsaburov
- * @since 0.0.7
+ * @since 0.1.0
  */
 final class UpdateMessages {
 

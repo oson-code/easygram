@@ -13,7 +13,7 @@ package uz.osoncode.easygram.core.handler.invocation;
  *       markup-applied return value before it is dispatched);</li>
  *   <li>the default ({@link Integer#MAX_VALUE}) runs after all built-ins.</li>
  * </ul>
- * <p>Since 0.0.7 the built-in values are spaced 100 apart starting at {@code 0}; earlier
+ * <p>Since 0.1.0 the built-in values are spaced 100 apart starting at {@code 0}; earlier
  * versions used {@code Integer.MIN_VALUE + n}, which left no room for a filter to run before
  * the method invocation.</p>
  *

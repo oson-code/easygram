@@ -47,14 +47,14 @@ public class BotExceptionMethodHandler<T extends Throwable> {
      * Priority of a handler declared inside a {@code @BotController}: it only handles exceptions
      * raised while that controller handled the update, and it wins over advice handlers.
      *
-     * @since 0.0.7
+     * @since 0.1.0
      */
     public static final int LOCAL_PRIORITY = 0;
 
     /**
      * Priority of a handler declared inside a {@code @BotControllerAdvice}.
      *
-     * @since 0.0.7
+     * @since 0.1.0
      */
     public static final int ADVICE_PRIORITY = 1;
 

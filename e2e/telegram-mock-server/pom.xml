@@ -15,7 +15,7 @@
 
     <groupId>uz.osoncode.easygram.e2e</groupId>
     <artifactId>telegram-mock-server</artifactId>
-    <version>0.0.7</version>
+    <version>0.1.0</version>
     <name>easygram :: e2e :: telegram-mock-server</name>
     <description>
         Mock Telegram Bot API server for local end-to-end testing: serves the Bot API methods used

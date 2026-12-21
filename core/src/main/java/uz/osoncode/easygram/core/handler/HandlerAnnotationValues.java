@@ -14,7 +14,7 @@ import java.util.List;
  * "empty" routing annotation is.</p>
  *
  * @author Islom Mirsaburov
- * @since 0.0.7
+ * @since 0.1.0
  */
 final class HandlerAnnotationValues {
 

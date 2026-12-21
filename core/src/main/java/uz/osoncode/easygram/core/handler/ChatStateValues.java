@@ -15,7 +15,7 @@ import java.util.stream.Collectors;
  * normalised set is empty therefore places no restriction on the chat state.</p>
  *
  * @author Islom Mirsaburov
- * @since 0.0.7
+ * @since 0.1.0
  */
 public final class ChatStateValues {
 
