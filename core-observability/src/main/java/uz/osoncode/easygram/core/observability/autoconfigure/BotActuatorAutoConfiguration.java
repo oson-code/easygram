@@ -39,7 +39,15 @@ import uz.osoncode.easygram.core.observability.BotInfoContributor;
 @AutoConfiguration
 @ConditionalOnClass({HealthIndicator.class, InfoContributor.class})
 @ConditionalOnBean({Bot.class, BotConfigurer.class})
-@AutoConfigureAfter(name = "uz.osoncode.easygram.core.autoconfigure.CoreAutoConfiguration")
+// @ConditionalOnBean only sees beans already defined, so this must run after every
+// auto-configuration that defines the Bot bean (they sort alphabetically after this class).
+@AutoConfigureAfter(name = {
+        "uz.osoncode.easygram.core.autoconfigure.CoreAutoConfiguration",
+        "uz.osoncode.easygram.longpolling.autoconfigure.LongPollingAutoConfiguration",
+        "uz.osoncode.easygram.webhook.autoconfigure.WebhookAutoConfiguration",
+        "uz.osoncode.easygram.messaging.kafka.consumer.autoconfigure.KafkaConsumerAutoConfiguration",
+        "uz.osoncode.easygram.messaging.rabbit.consumer.autoconfigure.RabbitConsumerAutoConfiguration"
+})
 public class BotActuatorAutoConfiguration {
 
     /** Creates a new {@code BotActuatorAutoConfiguration} instance. */

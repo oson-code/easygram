@@ -39,5 +39,17 @@
             <version>${project.version}</version>
             <optional>true</optional>
         </dependency>
+
+        <!-- Tests: cross-module auto-configuration ordering (observability vs transports) -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-actuator</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 </project>
