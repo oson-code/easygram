@@ -59,6 +59,21 @@ class BotCatchAllRoutingIntegrationTest {
     }
 
     @Test
+    void commandWithNewlinePayload_matchesCommand() {
+        assertRoutedTo("/start\npayload", "start");
+    }
+
+    @Test
+    void commandAddressedToThisBot_matches() {
+        assertRoutedTo("/start@mybot", "start");
+    }
+
+    @Test
+    void commandAddressedToAnotherBot_isNotRoutedToCommandHandlers() {
+        assertRoutedTo("/start@OtherBot", "default");
+    }
+
+    @Test
     void callbackWithAnyData_goesToCatchAllCallback() {
         runner.run(ctx -> {
             ctx.getBean(BotHandlerLoader.class).run(null);
