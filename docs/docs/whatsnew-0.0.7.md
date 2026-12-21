@@ -281,7 +281,7 @@ concurrent load:
 | **Bounded regex cache** | `@BotTextPattern` compiled patterns are cached in an LRU map capped at 512 entries, preventing unbounded heap growth when many unique patterns are dynamically generated |
 | **Exception handler resolution** | `@BotExceptionHandler` methods in a `@BotController` handle only that controller's exceptions and always win over `@BotControllerAdvice` handlers; within each group the most specific exception type wins. An exception that no handler matches is matched against its causes (e.g. a `TelegramApiException` wrapped by the sender), and it is routed exactly once, however many filters are in the chain |
 | **Telegram send error classification** | `BotApiMethodsSenderFilter` classifies Telegram API errors: **4xx (permanent)** are logged and suppressed; **429, 5xx and network errors** are logged and re-thrown to your `@BotExceptionHandler` methods |
-| **RabbitMQ ACK-always policy** | `RabbitBotUpdateListener` always ACKs messages regardless of processing outcome — prevents infinite requeue loops on permanent failures |
+| **RabbitMQ reject-without-requeue policy** | `RabbitBotUpdateListener` rejects failed messages without requeue — no infinite requeue loops, and failed messages reach a Dead-Letter Exchange when one is configured |
 
 ### Telegram send error classification
 
@@ -306,14 +306,15 @@ public void onTelegramError(TelegramApiException e) {
 }
 ```
 
-### RabbitMQ consumer: ACK-always policy
+### RabbitMQ consumer: reject-without-requeue policy
 
-When using the `RABBIT_CONSUMER` transport, `RabbitBotUpdateListener` always ACKs the AMQP
-message after processing — even if an exception occurred. This prevents a broken message
-(e.g., malformed JSON or a Telegram 4xx rejection) from being requeued indefinitely.
+When using the `RABBIT_CONSUMER` transport, `RabbitBotUpdateListener` rejects a message whose
+processing failed **without requeueing it** (`AmqpRejectAndDontRequeueException`). A broken
+message (e.g. malformed JSON) is therefore never redelivered in a loop. Telegram 4xx rejections
+are suppressed by the sender and count as processed.
 
-If you need dead-letter routing for failed messages, configure a **Dead-Letter Exchange (DLX)**
-on the broker side.
+To keep failed messages for inspection or replay, configure a **Dead-Letter Exchange (DLX)** on
+the queue — rejected messages are routed there; without a DLX they are discarded.
 
 📖 [RabbitMQ Consumer — Error Handling & Reliability](./transports/rabbitmq-consumer-guide.md#error-handling--reliability)
 
