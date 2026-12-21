@@ -43,6 +43,8 @@ public class BotCallbackQueryMetaDataResolver implements BotMetaDataSpecResolver
         if (!botRequest.getUpdate().hasCallbackQuery()) return false;
         String messageData = botRequest.getUpdate().getCallbackQuery().getData();
         if (messageData == null) return false;
+        // An empty value() is a catch-all for every callback query carrying data.
+        if (annotation.value().length == 0) return true;
         for (String text : annotation.value()) {
             if (messageData.equals(text)) return true;
         }

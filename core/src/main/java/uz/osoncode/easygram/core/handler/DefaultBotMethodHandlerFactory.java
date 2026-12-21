@@ -3,6 +3,7 @@ package uz.osoncode.easygram.core.handler;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.annotation.AnnotationUtils;
 import uz.osoncode.easygram.core.annotation.BotOrder;
+import uz.osoncode.easygram.core.bind.annotation.BotDefaultHandler;
 import uz.osoncode.easygram.core.chatstate.BotChatState;
 import uz.osoncode.easygram.core.chatstate.BotChatStateService;
 import uz.osoncode.easygram.core.handler.invocation.BotHandlerInvocationFilter;
@@ -124,6 +125,12 @@ public class DefaultBotMethodHandlerFactory implements BotMethodHandlerFactory {
                 bean.getClass().getSimpleName(), method.getName(),
                 conditions.size(), order, hasChatStateRestriction);
 
-        return new BotMethodHandler(method, bean, supportsPredicate, invocationFilters, order, hasChatStateRestriction);
+        // A routing annotation with an explicitly empty value() (e.g. @BotCommand()) and the
+        // global @BotDefaultHandler are catch-alls: at equal order they sort after specific handlers.
+        boolean catchAll = annotation instanceof BotDefaultHandler
+                || HandlerAnnotationValues.hasEmptyValueArray(annotation);
+
+        return new BotMethodHandler(method, bean, supportsPredicate, invocationFilters, order,
+                hasChatStateRestriction, catchAll);
     }
 }

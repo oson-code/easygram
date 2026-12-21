@@ -43,6 +43,8 @@ public class BotTextMetaDataResolver implements BotMetaDataSpecResolver<BotText>
     public boolean support(BotRequest botRequest, BotText annotation) {
         if (botRequest.getUpdate().hasMessage() && botRequest.getUpdate().getMessage().hasText()) {
             String messageText = botRequest.getUpdate().getMessage().getText();
+            // An empty value() is a catch-all for non-command text (same scope as @BotTextDefault).
+            if (annotation.value().length == 0) return !messageText.startsWith("/");
             for (String text : annotation.value()) {
                 if (messageText.equals(text)) return true;
             }

@@ -35,6 +35,7 @@ public class BotCommandMetaDataResolver implements BotMetaDataSpecResolver<BotCo
      * <p>Annotation values may include or omit the leading {@code "/"} — both forms are
      * normalized before comparison. Only the command portion (before any space) is compared,
      * so {@code "/start arg"} matches a handler declared for {@code "start"}.
+     * An empty {@code value()} matches every command.
      *
      * @param botRequest the current bot request containing the Telegram {@code Update}.
      * @param annotation the {@link BotCommand} annotation declared on the handler method.
@@ -50,6 +51,8 @@ public class BotCommandMetaDataResolver implements BotMetaDataSpecResolver<BotCo
             // Strip @BotUsername suffix for group chat compatibility
             int atIndex = commandPart.indexOf('@');
             String messageText = atIndex >= 0 ? commandPart.substring(0, atIndex) : commandPart;
+            // An empty value() is a catch-all for every command.
+            if (annotation.value().length == 0) return true;
             for (String text : annotation.value()) {
                 text = text.startsWith("/") ? text.substring(1) : text;
                 if (messageText.equals(text)) return true;

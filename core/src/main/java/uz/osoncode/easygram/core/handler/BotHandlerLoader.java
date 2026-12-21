@@ -19,7 +19,6 @@ import uz.osoncode.easygram.core.handler.metadataresolver.BotMetaDataSpecResolve
 import uz.osoncode.easygram.core.stereotype.BotController;
 
 import java.lang.annotation.Annotation;
-import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -190,7 +189,7 @@ public class BotHandlerLoader implements ApplicationRunner {
                         String stateKey = ChatStateValues.key(effectiveChatState);
                         String handlerDesc = targetClass.getName() + "#" + m.getName();
                         Annotation annotation = AnnotationUtils.findAnnotation(m, resolver.getAnnotationType());
-                        List<String> values = extractAnnotationValues(annotation);
+                        List<String> values = HandlerAnnotationValues.extract(annotation);
 
                         if (values.isEmpty()) {
                             String key = tier + ":" + resolver.getAnnotationType().getSimpleName() + ":*:state:" + stateKey;
@@ -212,33 +211,6 @@ public class BotHandlerLoader implements ApplicationRunner {
                                 m, bean, resolver, effectiveChatState, order, hasSpecificState));
                     });
         }
-    }
-
-    /**
-     * Extracts the {@code String[] value()} from a routing annotation via reflection.
-     *
-     * <p>Most routing annotations ({@code @BotCommand}, {@code @BotText},
-     * {@code @BotCallbackQuery}, etc.) declare a {@code String[] value()} element.
-     * Annotations without this element (e.g. catch-all types like {@code @BotContact})
-     * return an empty list, which causes the caller to treat the handler as a wildcard.</p>
-     *
-     * @param annotation the annotation instance to inspect; may be {@code null}
-     * @return the annotation values, or an empty list if none are available
-     */
-    private List<String> extractAnnotationValues(Annotation annotation) {
-        if (annotation == null) {
-            return List.of();
-        }
-        try {
-            Method valueMethod = annotation.annotationType().getMethod("value");
-            Object result = valueMethod.invoke(annotation);
-            if (result instanceof String[] arr) {
-                return Arrays.asList(arr);
-            }
-        } catch (NoSuchMethodException | InvocationTargetException | IllegalAccessException ignored) {
-            // annotation has no String[] value() — treat as wildcard
-        }
-        return List.of();
     }
 
     /**
