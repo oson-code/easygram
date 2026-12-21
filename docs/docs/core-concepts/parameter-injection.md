@@ -21,16 +21,19 @@ Every supported type can also be wrapped in `Optional<T>`. The framework resolve
 | `BotRequest` | core | Current request object |
 | `BotResponse` | core | Mutable response accumulator |
 | `TelegramClient` | core | Telegram API client |
-| `BotMetadata` | core | Bot username and ID |
+| `BotMetadata` | core | Bot username, ID and token |
+| `Message` | core | The update's message: `message`, `edited_message`, `channel_post`, `edited_channel_post`, `business_message` or `edited_business_message` (all but the first since 0.1.0) |
+| `CallbackQuery` | core | Callback query — only in callback query handlers |
 | `Throwable` (or any subclass) | core | Exception — only populated in `@BotExceptionHandler` methods |
-| `@BotCommandValue String` | core | The matched command (e.g. `"/start"`) |
-| `@BotTextValue String` | core | Full message text |
+| `@BotCommandValue String` | core | The first space-separated token of the message text (e.g. `"/start"`) |
+| `@BotTextValue String` | core | Text of the update's message (same sources as `Message`) |
 | `@BotCallbackQueryData String` | core | Callback query data string |
 | `@BotCommandQueryParam T` | core | Typed positional argument after the command (Jackson-converted) |
+| `BotDynamicCallbackData` | core | Resolved payload — only in `@BotDynamicCallbackQuery` handlers |
 | `Contact` | core | Contact object — only in `@BotContact` handlers |
 | `Location` | core | Location object — only in `@BotLocation` handlers |
 | `InlineQuery` | core | Inline query — only in `@BotInlineQuery` handlers |
-| `ChosenInlineResult` | core | Chosen inline result — only in `@BotChosenInlineResult` handlers |
+| `ChosenInlineQuery` | core | Chosen inline result — only in `@BotChosenInlineResult` handlers |
 | `ShippingQuery` | core | Shipping query — only in `@BotShippingQuery` handlers |
 | `PreCheckoutQuery` | core | Pre-checkout query — only in `@BotPreCheckoutQuery` handlers |
 | `Poll` | core | Poll object — only in `@BotPoll` handlers |
@@ -39,7 +42,7 @@ Every supported type can also be wrapped in `Optional<T>`. The framework resolve
 | `ChatJoinRequest` | core | Chat join request — only in `@BotChatJoinRequest` handlers |
 | `BusinessConnection` | core | Business connection — only in `@BotBusinessConnection` handlers |
 | `BusinessMessagesDeleted` | core | Deleted business messages — only in `@BotDeletedBusinessMessages` handlers |
-| `BotMarkupContext` | core | Dynamic markup params — only in `@BotMarkup` factory methods |
+| `BotMarkupContext` | core | Dynamic markup params — only meaningful in `@BotMarkup` factory methods (empty elsewhere) |
 | `Locale` | core-i18n | User's locale; requires `core-i18n` on the classpath |
 | `@BotInlineQueryValue String` | core | Inline query text string — only in `@BotInlineQuery` handlers |
 | `@BotChosenInlineResultId String` | core | Chosen result id — only in `@BotChosenInlineResult` handlers |
@@ -79,13 +82,13 @@ public String debug(Update update) {
 
 ### BotRequest & BotResponse
 
-`BotRequest` is the internal request wrapper for the current update. `BotResponse` is a mutable accumulator — methods enqueued on it are sent by `BotApiSenderFilter` after the handler chain completes.
+`BotRequest` is the internal request wrapper for the current update. `BotResponse` is a mutable accumulator — methods enqueued on it are sent by `BotApiMethodsSenderFilter` after the handler chain completes.
 
 ```java
 @BotCommand("/status")
 public void status(BotRequest request, BotResponse response) {
     long chatId = request.getChat().getId();
-    response.addApiMethod(SendMessage.builder()
+    response.addBotApiMethod(SendMessage.builder()
         .chatId(chatId)
         .text("Status: OK")
         .build());
@@ -108,12 +111,39 @@ public void pin(Chat chat, TelegramClient client) throws TelegramApiException {
 
 ### BotMetadata
 
-Provides the bot's own username and ID, as registered with Telegram.
+Provides the bot's own username and ID, as registered with Telegram (and its token).
 
 ```java
 @BotCommand("/me")
 public String botInfo(BotMetadata meta) {
-    return "I am @" + meta.getUsername() + " (ID " + meta.getBotId() + ")";
+    return "I am @" + meta.getUsername() + " (ID " + meta.getId() + ")";
+}
+```
+
+:::caution Not registered by default in 0.1.0
+The `BotMetadata` resolver is not registered as a bean, so a `BotMetadata` parameter fails with
+"No BotArgumentResolver found". Until that is fixed, register it yourself, or read
+`botRequest.getBotMetadata()` from an injected `BotRequest`:
+
+```java
+@Bean
+public BotMetadataArgumentResolver botMetadataArgumentResolver() {
+    return new BotMetadataArgumentResolver();
+}
+```
+:::
+
+### Message
+
+Inject the `Message` of the current update. Besides `message`, it is resolved from
+`edited_message`, `channel_post`, `edited_channel_post`, `business_message` and
+`edited_business_message` (since 0.1.0), so it works in `@BotEditedMessage`, `@BotChannelPost`
+and the business-message handlers.
+
+```java
+@BotEditedMessage
+public String onEdited(Message message) {
+    return "You changed your message to: " + message.getText();
 }
 ```
 
@@ -123,7 +153,8 @@ public String botInfo(BotMetadata meta) {
 
 ### @BotCommandValue
 
-Injects the matched command string exactly as received.
+Injects the command exactly as received — the message text up to the first space, including
+any `@BotUsername` suffix (`"/start@YourBot"` in a group).
 
 ```java
 @BotCommand("/start")
@@ -135,7 +166,8 @@ public String onStart(@BotCommandValue String command) {
 
 ### @BotTextValue
 
-Injects the full text of the incoming message.
+Injects the full text of the incoming message — or, since 0.1.0, of the edited message, channel
+post or business message the update carries (the same sources as [`Message`](#message)).
 
 ```java
 @BotText("hello")
@@ -150,12 +182,19 @@ public String onHello(@BotTextValue String text) {
 Injects the data string from an inline keyboard callback query.
 
 ```java
-@BotCallbackQuery("action:")
+@BotCallbackQuery({"action:save", "action:delete"})
 public String onAction(@BotCallbackQueryData String data) {
-    // data = "action:something"
+    // data = "action:save" or "action:delete"
     return "Received: " + data;
 }
 ```
+
+`@BotCallbackQuery` compares the data exactly. To read data with a variable part (such as
+`"page:3"`), map a catch-all `@BotCallbackQuery()` or `@BotDefaultCallbackQuery` and parse the
+string, or use [`@BotDynamicCallbackQuery`](../advanced/dynamic-callback-query.md).
+
+To get the whole callback query (sender, message, id), declare a `CallbackQuery` parameter
+instead.
 
 ### @BotCommandQueryParam
 
@@ -178,6 +217,12 @@ public String onItem(@BotCommandQueryParam String itemName) {
 ```
 
 > **Note:** Only one positional argument is supported — the token at `parts[1]` (index 1 after splitting on whitespace). There is no named-parameter syntax.
+
+When the command has no argument, `null` is injected. For a primitive parameter (`int`, `long`,
+`boolean`, …) the primitive default (`0` / `false`) is injected instead (since 0.1.0; earlier the
+call failed with "argument type mismatch"), so a constraint such as `@Min(1)` can report the
+missing value. If the token cannot be converted (for example `abc` for an `Integer`), argument
+resolution fails with a `BotHandlerException` whose cause is the conversion error.
 
 ---
 
@@ -210,21 +255,24 @@ public String onLocation(Location location) {
 `Throwable` (or any subclass) is only resolved inside `@BotExceptionHandler` methods. Declare the most specific exception type you need — the resolver matches any assignable subclass.
 
 ```java
-@BotExceptionHandler
+@BotExceptionHandler(Exception.class)
 public String onError(Throwable ex, User user) {
     return "Sorry " + user.getFirstName() + ", something went wrong: " + ex.getMessage();
 }
 
 // Or target a specific exception type:
-@BotExceptionHandler
+@BotExceptionHandler(IllegalArgumentException.class)
 public String onIllegalArg(IllegalArgumentException ex) {
     return "Bad input: " + ex.getMessage();
 }
 ```
 
+When the handler was selected through the exception's cause chain, the parameter receives the
+matched cause (see [Exception Handling](exception-handling.md)).
+
 ### BotMarkupContext (`@BotMarkup` factory methods only)
 
-`BotMarkupContext` carries runtime parameters passed when a handler returns a `PlainReply` (or similar) with a parameterised markup ID. It is **only** available in `@BotMarkup`-annotated factory methods inside a `@BotConfiguration` class — not in regular handler methods.
+`BotMarkupContext` carries runtime parameters passed when a handler returns a `PlainReply` (or similar) with a parameterised markup ID. It is **only** populated in `@BotMarkup`-annotated factory methods inside a `@BotConfiguration` class — in a regular handler method it resolves to an empty context.
 
 ```java
 @BotConfiguration
@@ -232,9 +280,9 @@ public class Keyboards {
 
     @BotMarkup("confirm")
     public ReplyKeyboard confirmKeyboard(BotMarkupContext ctx) {
-        String action = (String) ctx.getParam("action");
+        String action = ctx.get("action", String.class);
         return InlineKeyboardMarkup.builder()
-            .keyboardRow(List.of(
+            .keyboardRow(new InlineKeyboardRow(
                 InlineKeyboardButton.builder().text("Yes").callbackData("yes:" + action).build(),
                 InlineKeyboardButton.builder().text("No").callbackData("no:" + action).build()
             ))
@@ -270,13 +318,13 @@ public void onInline(InlineQuery query) {
 }
 ```
 
-### ChosenInlineResult (`@BotChosenInlineResult`)
+### ChosenInlineQuery (`@BotChosenInlineResult`)
 
-Inject the `ChosenInlineResult` object in handlers annotated with `@BotChosenInlineResult`.
+Inject the `ChosenInlineQuery` object (the telegrambots type for a chosen inline result) in handlers annotated with `@BotChosenInlineResult`.
 
 ```java
 @BotChosenInlineResult
-public void onChosen(ChosenInlineResult result) {
+public void onChosen(ChosenInlineQuery result) {
     log.info("Result '{}' chosen by user {}", result.getResultId(), result.getFrom().getId());
 }
 ```
@@ -435,13 +483,18 @@ Both `BotRequest` and `BotResponse` carry a generic attribute map that is scoped
 ```java
 // In a BotFilter (runs before handlers):
 @Component
-@Order(BotFilterOrder.CONTEXT_SETTER + 10)
 public class UserEnrichmentFilter implements BotFilter {
 
     private final UserRepository userRepository;
 
     public UserEnrichmentFilter(UserRepository userRepository) {
         this.userRepository = userRepository;
+    }
+
+    @Override
+    public int getOrder() {
+        // Filters are sorted by getOrder(), not by Spring's @Order
+        return BotFilterOrder.CONTEXT_SETTER + 10; // after User/Chat are resolved
     }
 
     @Override
@@ -589,7 +642,8 @@ annotation is present on the `Optional<T>` parameter itself and the factory hand
 ## Parameter Order and Null Safety
 
 - Parameters may be declared in **any order** — the framework matches them by type and annotation, not position.
-- If a parameter cannot be resolved, `null` is injected (or `Optional.empty()` for `Optional<T>` parameters).
+- If a resolver supports the parameter but the update has no such value, `null` is injected (or `Optional.empty()` for `Optional<T>` parameters).
+- If **no** resolver supports a parameter — for example a plain `String` without `@BotTextValue` or another annotation — the call fails with an `IllegalStateException` ("No BotArgumentResolver found for required parameter …"), wrapped in a `BotHandlerException`. Only an `Optional<T>` parameter receives `Optional.empty()` in that case.
 - Wrap any parameter in `Optional<T>` to safely handle cases where the value may not be present for a given update type.
 
 ```java

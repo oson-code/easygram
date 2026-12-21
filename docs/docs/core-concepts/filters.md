@@ -24,14 +24,15 @@ public interface BotFilter extends Comparable<BotFilter> {
      * Optional opt-out hook. Return false to skip this filter for a given request
      * without stopping the chain. Default: always runs.
      *
-     * Example: skip an expensive auth check for updates that have no user (inline queries).
+     * Example: skip an expensive auth check for updates that have no user (poll updates).
      */
     default boolean shouldFilter(BotRequest request, BotResponse response) { return true; }
 }
 ```
 
 Register any `BotFilter` as a Spring `@Bean`. The framework collects all filters, sorts by
-`getOrder()`, and executes them in ascending order for every incoming update.
+`getOrder()`, and executes them in ascending order for every incoming update. Spring's `@Order`
+annotation is not used for this — override `getOrder()`.
 
 **shouldFilter() example — skip filter for bot-own messages:**
 
@@ -69,13 +70,15 @@ Easygram includes these filters, executed in this order:
 | `BotContextSetterFilter` | `CONTEXT_SETTER` | `MIN_VALUE + 1` | Resolves `User` and `Chat` from the update; enriches MDC with `bot.chat.id` / `bot.user.id` |
 | `BotObservabilityFilter` | `OBSERVATION` | `MIN_VALUE + 2` | Wraps the chain in a Micrometer `Observation` (timer + distributed trace span) |
 | `BotApiMethodsSenderFilter` | `API_SENDER` | `MIN_VALUE + 3` | Calls the downstream chain, then executes all queued `BotApiMethod` calls via `TelegramClient` |
+| `BotLocaleSetterFilter` | — | `MIN_VALUE + 100` | Resolves the user's `Locale` into Spring's `LocaleContextHolder` for the rest of the chain (only with `core-i18n`) |
 | `BotUpdatePublishingFilter` | `PUBLISHING` | `MIN_VALUE + 1000` | Forwards the raw update to Kafka / RabbitMQ (active only when `messaging-api` is configured) |
 | *(your custom filters)* | — | `MAX_VALUE` (default) | Runs after all built-in filters |
 
 :::tip
 Custom filters default to `Integer.MAX_VALUE` — they run after all built-in filters.
 Use `BotFilterOrder.CONTEXT_SETTER + N` to insert your filter just after `User`/`Chat` are resolved.
-Use `BotFilterOrder.OBSERVATION - 1` to wrap your logic inside the Micrometer trace span.
+Every filter ordered after `BotFilterOrder.OBSERVATION` — including the default `MAX_VALUE` —
+runs inside the Micrometer observation and trace span; an order below it runs outside the span.
 :::
 
 ### `BotApiMethodsSenderFilter` — error classification
@@ -86,11 +89,17 @@ When calling the Telegram API, this filter classifies errors by HTTP status so t
 | Error type | HTTP range | Behavior |
 |---|---|---|
 | **Telegram client error (permanent)** | 4xx (400–499) except 429 | Logged as `ERROR`, **suppressed** — not re-thrown |
-| **Rate limit / server error / network failure** | 429, 5xx / connection error | Logged as `ERROR`, **re-thrown** |
+| **Rate limit / server error / network failure** | 429, 5xx / connection error | Logged as `ERROR`, **re-thrown** after the remaining queued methods have been attempted |
 
 4xx errors (bad parse mode, forbidden, chat not found) represent invalid requests that will
 never succeed — retrying them is pointless. Only transient errors (429, 5xx, network) are
-propagated to your `@BotExceptionHandler` methods so you can apply retry or alert logic.
+propagated to your `@BotExceptionHandler` methods so you can apply retry or alert logic. Before
+0.1.0, a 429 response was suppressed like the other 4xx errors.
+
+The checked `TelegramApiException` reaches the handlers wrapped in a `RuntimeException`; since
+0.1.0 a `@BotExceptionHandler(TelegramApiException.class)` matches it through the cause chain. The
+sender has already run at that point, so a reply returned by that handler is **not** sent — use
+an injected `TelegramClient` to retry or notify.
 
 ## Creating Custom Filters
 
@@ -99,7 +108,7 @@ propagated to your `@BotExceptionHandler` methods so you can apply retry or aler
 public class LoggingFilter implements BotFilter {
     
     @Override
-    public void doFilter(BotRequest request, BotResponse response, BotFilterChain chain) throws Exception {
+    public void doFilter(BotRequest request, BotResponse response, BotFilterChain chain) {
         long start = System.currentTimeMillis();
         
         // Pre-processing
@@ -129,7 +138,7 @@ public class LoggingFilter implements BotFilter {
 public class AuthenticationFilter implements BotFilter {
     
     @Override
-    public void doFilter(BotRequest request, BotResponse response, BotFilterChain chain) throws Exception {
+    public void doFilter(BotRequest request, BotResponse response, BotFilterChain chain) {
         User user = request.getUser();
         
         if (!isUserAllowed(user.getId())) {
@@ -160,7 +169,7 @@ public class RateLimitingFilter implements BotFilter {
     private static final long RATE_LIMIT_MILLIS = 1000; // 1 message per second
     
     @Override
-    public void doFilter(BotRequest request, BotResponse response, BotFilterChain chain) throws Exception {
+    public void doFilter(BotRequest request, BotResponse response, BotFilterChain chain) {
         Long userId = request.getUser().getId();
         LocalDateTime now = LocalDateTime.now();
         LocalDateTime lastTime = lastMessageTime.getOrDefault(userId, now.minusSeconds(10));
@@ -194,7 +203,7 @@ public class AuditFilter implements BotFilter {
     private AuditRepository auditRepository;
     
     @Override
-    public void doFilter(BotRequest request, BotResponse response, BotFilterChain chain) throws Exception {
+    public void doFilter(BotRequest request, BotResponse response, BotFilterChain chain) {
         User user = request.getUser();
         Update update = request.getUpdate();
         
@@ -209,11 +218,11 @@ public class AuditFilter implements BotFilter {
         chain.doFilter(request, response);
         
         // Log response sent
-        if (!response.getQueue().isEmpty()) {
+        if (!response.getBotApiMethods().isEmpty()) {
             auditRepository.log(AuditEvent.builder()
                 .userId(user.getId())
                 .action("RESPONSE_SENT")
-                .count(response.getQueue().size())
+                .count(response.getBotApiMethods().size())
                 .timestamp(LocalDateTime.now())
                 .build());
         }
@@ -251,7 +260,7 @@ Return without calling `chain.doFilter()` to prevent subsequent filters and hand
 
 ```java
 @Override
-public void doFilter(BotRequest request, BotResponse response, BotFilterChain chain) throws Exception {
+public void doFilter(BotRequest request, BotResponse response, BotFilterChain chain) {
     if (shouldBlock()) {
         response.addBotApiMethod(SendMessage.builder()...build());
         return; // Chain stops here
@@ -270,18 +279,27 @@ public void doFilter(BotRequest request, BotResponse response, BotFilterChain ch
 - `TelegramClient getTelegramClient()` — API client
 - `BotMetadata getBotMetadata()` — bot's own id, username, token
 - `Throwable getThrowable()` — populated when routing to an exception handler
+- `void setAttribute(String key, Object value)` / `<T> T getAttribute(String key)` /
+  `<T> T getAttribute(String key, Class<T> type)` — per-update attributes for passing data to
+  later filters and handlers; setting `null` removes the key
 
 **BotResponse methods:**
 - `void addBotApiMethod(BotApiMethod<?> method)` — enqueue a single API call
 - `void addBotApiMethods(Collection<BotApiMethod<?>> methods)` — enqueue multiple calls
 - `Collection<BotApiMethod<?>> getBotApiMethods()` — inspect the current queue
+- `void setAttribute(String key, Object value)` / `<T> T getAttribute(String key)` — per-update attributes
 
 ## Exception Handling in Filters
 
-If a `doFilter()` implementation throws an unchecked exception, it propagates up the filter chain
-and is ultimately caught by the framework. No response is sent to the user for unhandled
-filter exceptions. **Always handle exceptions internally** or re-throw only if you want the
-update to be silently dropped:
+If a `doFilter()` implementation throws an unchecked exception, the chain routes it to your
+`@BotExceptionHandler` methods just like an exception from a handler method — exactly once, since
+0.1.0. An exception thrown before any controller has handled the update can only be handled by
+`@BotControllerAdvice` handlers. A reply returned by the exception handler is sent when the
+throwing filter runs inside `BotApiMethodsSenderFilter` — any order above `API_SENDER`, which
+includes the default. If no exception handler matches, the exception is logged and rethrown to
+the transport, and nothing is sent to the user.
+
+To recover inside the filter instead, catch the exception yourself:
 
 ```java
 @Override
@@ -297,6 +315,23 @@ public void doFilter(BotRequest request, BotResponse response, BotFilterChain ch
     }
 }
 ```
+
+## Handler Invocation Filters
+
+`BotFilter` wraps the processing of the whole update. Inside the dispatch, the chosen handler
+method runs through a second, finer pipeline of `BotHandlerInvocationFilter` beans, sorted by
+`getOrder()` (since 0.1.0; before, `getOrder()` was ignored). The built-in stages use the
+`BotHandlerInvocationFilterOrder` constants:
+
+| Constant | Value | Stage |
+|---|---|---|
+| `METHOD_INVOCATION` | `0` | Resolves the arguments, validates them, invokes the handler method |
+| `MARKUP_APPLICATION` | `100` | Applies `@BotReplyMarkup` / `@BotClearMarkup`, state-bound keyboards and `@BotParseMode` |
+| `RETURN_TYPE_DISPATCH` | `200` | Turns the return value into Bot API methods |
+| `CHAT_STATE_UPDATE` | `300` | Applies `@BotForwardChatState` / `@BotClearChatState` |
+
+A negative order runs before the handler method is invoked; the default `Integer.MAX_VALUE` runs
+after all built-ins. See [Custom Filters](../advanced/custom-filters.md) for examples.
 
 ## Thread Safety
 

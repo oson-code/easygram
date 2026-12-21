@@ -44,6 +44,11 @@ Handlers are methods in `@BotController` classes that respond to Telegram update
 | `@BotDefaultHandler` | Global fallback | `@BotDefaultHandler` |
 | `@BotExceptionHandler` | Exception type handler | `@BotExceptionHandler(NullPointerException.class)` |
 
+Routing annotations live in `uz.osoncode.easygram.core.bind.annotation`. `@BotController` and
+`@BotControllerAdvice` are in `uz.osoncode.easygram.core.stereotype`, `@BotOrder` is in
+`uz.osoncode.easygram.core.annotation`, and `@BotChatState` is in
+`uz.osoncode.easygram.core.chatstate`.
+
 ## @BotCommand
 
 Route bot commands (messages starting with `/`).
@@ -60,22 +65,24 @@ public String onHelp() {
 }
 ```
 
-Multiple handlers for same command can use `@BotOrder` for priority:
+How a command is matched:
 
-```java
-@BotCommand("/admin")
-@BotOrder(1) // Higher priority
-public String onAdminAccess(User user) {
-    if (isAdmin(user)) return "Admin panel";
-    throw new UnauthorizedException();
-}
+- A value may be written with or without the leading slash — `@BotCommand("/start")` and
+  `@BotCommand("start")` are equivalent. List several values to map several commands to one
+  method: `@BotCommand({"/help", "/about"})`.
+- Only the command itself is compared. It ends at the first whitespace of any kind, so
+  `/start 42` and `/start` followed by a line break both match `/start` (read the argument with
+  `@BotCommandQueryParam`). Before 0.1.0 only a space ended the command.
+- In group chats, `/start@YourBot` matches when the suffix names this bot (case-insensitive).
+  Since 0.1.0 a command addressed to another bot, such as `/start@OtherBot`, does not match.
+- `@BotCommand` with no value is a catch-all for every command addressed to this bot (since
+  0.1.0). At equal `@BotOrder` it is checked after the specific command mappings, so
+  `@BotCommand("/start")` still wins for `/start`.
 
-@BotCommand("/admin")
-@BotOrder(100) // Lower priority, fallback
-public String onAdminDefault() {
-    return "Admin access denied";
-}
-```
+A command can be mapped only once per chat state: two methods with the same `@BotCommand` value
+fail at startup even when their `@BotOrder` values differ (see
+[Duplicate Mapping Detection](#duplicate-mapping-detection)). To answer differently per user,
+branch inside one handler.
 
 ## @BotText
 
@@ -87,11 +94,14 @@ public String onHello() {
     return "Hi there!";
 }
 
-@BotText("goodbye")
+@BotText({"goodbye", "bye"}) // Several values — any of them matches
 public String onGoodbye() {
     return "See you later!";
 }
 ```
+
+`@BotText` with no value matches any text message that is not a command (since 0.1.0). At equal
+`@BotOrder` it is checked after the exact mappings.
 
 ## @BotTextPattern
 
@@ -99,7 +109,7 @@ Route text messages matching a regular expression. Use for dynamic or structural
 as phone numbers, order IDs, or messages following a known prefix.
 
 Matching uses `Matcher.find()` — the pattern does **not** need to match the full string unless
-you use `^` / `$` anchors. Patterns are compiled once at startup and cached.
+you use `^` / `$` anchors. Each pattern is compiled on first use and cached.
 
 ```java
 // Match 10-digit phone numbers only
@@ -119,7 +129,9 @@ Can be combined with `@BotChatState` to match regex input only in a specific con
 
 ## @BotCallbackQuery
 
-Route inline button clicks (callback queries).
+Route inline button clicks (callback queries). The callback data must equal one of the values
+exactly. `@BotCallbackQuery` with no value matches every callback query that carries data
+(since 0.1.0).
 
 ```java
 @BotCallbackQuery("btn_yes")
@@ -139,7 +151,7 @@ Typically used with inline keyboards:
 @BotCommand("/poll")
 public PlainReply onPoll() {
     InlineKeyboardMarkup keyboard = InlineKeyboardMarkup.builder()
-        .keyboardRow(
+        .keyboardRow(new InlineKeyboardRow(
             InlineKeyboardButton.builder()
                 .text("Yes")
                 .callbackData("btn_yes")
@@ -148,9 +160,9 @@ public PlainReply onPoll() {
                 .text("No")
                 .callbackData("btn_no")
                 .build()
-        )
+        ))
         .build();
-    return PlainReply.of("Do you like this?").withMarkup(keyboard);
+    return PlainReply.of("Do you like this?").withKeyboard(keyboard);
 }
 ```
 
@@ -166,14 +178,19 @@ public String onProductSelect(BotDynamicCallbackData data) {
 }
 ```
 
-Register the callback data before sending the button:
+Store the payload under a key before sending the button:
 
 ```java
-BotDynamicCallbackData payload = BotDynamicCallbackData.of("product_select",
-        Map.of("id", 42L));
-String callbackKey = dynamicCallbackQueryService.save(payload);
+String callbackKey = UUID.randomUUID().toString();
+dynamicCallbackQueryService.store(callbackKey, BotDynamicCallbackData.builder()
+        .type("product_select")
+        .put("id", 42L)
+        .build());
 // use callbackKey as the inline button's callbackData
 ```
+
+A callback query without data (a game button) is skipped by dynamic routing (since 0.1.0) and
+falls through to `@BotDefaultCallbackQuery`.
 
 ## @BotContact
 
@@ -218,6 +235,12 @@ public String onUnknownCallback() {
 }
 ```
 
+These run in the default tier, after every specific handler — including the value-less
+catch-alls `@BotCommand()`, `@BotText()` and `@BotCallbackQuery()`. `@BotDefaultCommand` matches
+any text starting with `/`, `@BotTextDefault` any text that does not, and
+`@BotDefaultCallbackQuery` any callback query, with or without data. At equal `@BotOrder` they are
+checked before the global `@BotDefaultHandler` (since 0.1.0).
+
 ## @BotReplyButton
 
 Routes a plain-text message that exactly matches a reply keyboard button label. This is how
@@ -254,6 +277,10 @@ public String onConfirm() {
 ## New Update Type Handlers (0.0.2)
 
 Easygram 0.0.2 adds handler annotations for every remaining Telegram `Update` field that was previously unaddressed. Each annotation follows the same rules as the existing ones: declare it on a method inside a `@BotController` class, inject the relevant update-specific types as method parameters, and combine freely with `@BotChatState`, `@BotOrder`, and other meta-annotations. All annotations live in `uz.osoncode.easygram.core.bind.annotation`.
+
+In the edited-message, channel-post and business-message handlers below, a `Message` parameter
+receives that update's message, and `@BotTextValue` its text (since 0.1.0 — before, both were
+`null` there).
 
 ### @BotEditedMessage
 
@@ -349,7 +376,7 @@ Routes the event fired when a user selects a result from an inline query (`updat
 ```java
 @BotChosenInlineResult
 public void onChosenResult(
-        ChosenInlineResult result,
+        ChosenInlineQuery result,
         @BotChosenInlineResultId String resultId) {
     log.info("User chose inline result: {}", resultId);
 }
@@ -550,7 +577,7 @@ Routes paid media purchase events. Inject the raw `Update` and call `update.getP
 public void onPaidMedia(Update update) {
     var purchase = update.getPaidMediaPurchased();
     log.info("Paid media purchased by user {}, payload: {}",
-        purchase.getFrom().getId(), purchase.getPaidMediaPayload());
+        purchase.getUser().getId(), purchase.getPaidMediaPayload());
 }
 ```
 
@@ -567,7 +594,10 @@ public String onDefault() {
 }
 ```
 
-Used last, after all other handlers fail.
+It matches every update and is checked last: in the default tier, after all specific
+handlers, and at equal `@BotOrder` after the per-kind defaults. If no handler matches at all, the
+dispatcher throws an `IllegalStateException` ("No handler found for update"), which only
+`@BotControllerAdvice` exception handlers can catch.
 
 ## @BotExceptionHandler
 
@@ -589,34 +619,34 @@ Scoped to the containing `@BotController` class. For global exception handling a
 
 ## @BotOrder
 
-Control execution priority when multiple handlers match the same update.
+Control execution priority when **different** mappings match the same update — for example two
+`@BotTextPattern` regexes, or a `@BotText` and a `@BotReplyButton` with the same label.
 
 Lower value = higher priority. Default: `Integer.MAX_VALUE`.
 
-When two handlers share the **same** `@BotOrder` value, execution order is determined by the
-order they were registered (typically class load order) — which is undefined. Always use
+When two matching handlers share the **same** `@BotOrder` value and no tie-breaker separates them
+(see [Dispatch Order](#dispatch-order)), the one registered first is used and an
+"Ambiguous handler dispatch" warning is logged; registration order is not defined. Always use
 distinct values when handler priority matters.
 
 ```java
-@BotCommand("/start")
-@BotOrder(1)
-public String vipStart(User user) {
-    if (isVip(user)) return "Welcome, VIP!";
-    throw new UnauthorizedException(); // Try next handler
+@BotTextPattern("^\\d{10}$")   // 10-digit phone numbers
+@BotOrder(1)                   // checked first
+public String onPhone(@BotTextValue String phone) {
+    return "Phone number: " + phone;
 }
 
-@BotCommand("/start")
+@BotTextPattern("^\\d+$")      // any other number
 @BotOrder(100)
-public String defaultStart() {
-    return "Welcome!";
+public String onNumber(@BotTextValue String number) {
+    return "Number: " + number;
 }
 ```
 
-:::tip Skipping to the next handler
-Throwing an exception inside a handler causes the dispatcher to skip to the next matching
-handler (with a higher `@BotOrder` value). Use this pattern to implement priority-based access
-control without early return logic.
-:::
+Only the first matching handler runs. An exception thrown by a handler does **not** fall through
+to the next one — it goes to the [exception handlers](exception-handling.md). `@BotOrder` cannot
+split one mapping between two methods: two methods with the same routing condition are rejected
+at startup (see below).
 
 ## Duplicate Mapping Detection
 
@@ -637,6 +667,11 @@ Remove or rename one of the conflicting handler methods.
 This check spans **all** `@BotController` beans — placing conflicting methods in different
 controllers does not avoid the error.
 
+Annotations without a value count as one wildcard mapping: two `@BotContact`, two
+`@BotDefaultHandler` or two value-less `@BotCommand()` methods with the same effective
+`@BotChatState` also conflict. Values are compared as written, so `@BotCommand("/start")` and
+`@BotCommand("start")` are not reported, although both match `/start`.
+
 ### Non-conflicting cases
 
 ```java
@@ -655,8 +690,13 @@ public String onStart() { ... }
 
 @BotCommand("/help")
 public String onHelp() { ... }
+```
 
-// ✅ Same condition, different @BotOrder — valid priority-based dispatch
+`@BotOrder` is **not** part of the conflict key. Two methods with the same routing condition are
+a duplicate even when their `@BotOrder` values differ:
+
+```java
+// ❌ Startup fails — same condition [specific:BotCommand:/admin:state:]
 @BotCommand("/admin")
 @BotOrder(1)
 public String onAdminForAdmins(User user) { ... }
@@ -665,10 +705,6 @@ public String onAdminForAdmins(User user) { ... }
 @BotOrder(100)
 public String onAdminFallback() { ... }
 ```
-
-`@BotOrder` is intentionally excluded from the conflict key — two methods with different
-`@BotOrder` values and the same routing condition are resolved by priority and are **not** an
-error.
 
 ---
 
@@ -680,37 +716,45 @@ and rejects **blank** names that would create untriggerable or ambiguous handler
 The following throw `BeanCreationException` on application startup if the value is empty or
 blank:
 
-| Annotation | Field validated |
-|---|---|
-| `@BotMarkup("name")` | `name` — the markup registry key |
-| `@BotReplyMarkup("name")` | `value` — references a registered markup by name |
-| `@BotForwardChatState("state")` | `value` — the target chat state to transition to |
+| Annotation | Field validated | Checked by |
+|---|---|---|
+| `@BotMarkup("name")` | `value` — the markup registry key | `BotMarkupLoader` (scans `@BotConfiguration` beans) |
+| `@BotReplyMarkup("name")` | `value` — references a registered markup by name | `BotHandlerLoader` (scans `@BotController` beans) |
 
 **Example error:**
 
 ```
-BeanCreationException: @BotMarkup name must not be blank on:
-  com.example.config.KeyboardConfig#mainMenu
+Error creating bean with name 'BotMarkupLoader': @BotMarkup on method
+'com.example.config.KeyboardConfig#mainMenu' has a blank value. Provide a non-blank markup name.
 ```
 
-This prevents subtle runtime bugs where a handler silently fails to attach a keyboard or
-transition state because an accidental empty string was passed.
+This prevents subtle runtime bugs where a handler silently fails to attach a keyboard because
+an accidental empty string was passed.
+
+Since 0.1.0 a blank `@BotForwardChatState` is no longer rejected: `@BotForwardChatState(BotForwardChatState.ANY)`
+clears the chat state (see [Chat State](chat-state.md)).
 
 :::tip Pair with duplicate detection
-Both validation checks fire during the same startup scan in `BotHandlerLoader`. The
+The `@BotReplyMarkup` check and duplicate detection run in the same `BotHandlerLoader` scan. The
 application fails at the first detected problem; fix all violations and restart to confirm
 all issues are resolved.
 :::
 
-
+## Dispatch Order
 
 When an update arrives, Easygram searches in this order:
 
-1. **Tier 1**: State handlers (if `@BotChatState` matches user's state)
-2. **Tier 2**: Spec handlers (`@BotCommand`, `@BotText`, etc.)
-3. **Tier 3**: Default handlers (`@BotDefaultHandler`, etc.)
+1. **Tier 1**: State handlers — any handler whose effective `@BotChatState` names at least one
+   state, including state-restricted default handlers; it matches only when the chat is in one
+   of those states
+2. **Tier 2**: Spec handlers (`@BotCommand`, `@BotText`, etc.) without a state restriction
+3. **Tier 3**: Default handlers (`@BotDefaultCommand`, `@BotTextDefault`,
+   `@BotDefaultCallbackQuery`, `@BotDefaultHandler`) without a state restriction
 
-Within each tier, handlers with lower `@BotOrder` value are tried first.
+Within each tier, handlers with lower `@BotOrder` value are tried first. At equal `@BotOrder`,
+a specific mapping comes before a catch-all (since 0.1.0) — a routing annotation with an empty
+value such as `@BotCommand()`, `@BotText()`, `@BotCallbackQuery()` or `@BotInlineQuery()`, or
+`@BotDefaultHandler`.
 
 First matching handler is executed; others are skipped.
 
