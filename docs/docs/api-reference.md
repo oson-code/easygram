@@ -19,11 +19,11 @@ Complete reference for all easygram annotations, interfaces, model classes, and 
 - [Response Annotations](#response-annotations) — `@BotReplyMarkup`, `@BotClearMarkup`, `@BotParseMode`
 - [Chat State Annotations](#chat-state-annotations) — `@BotChatState`, `@BotForwardChatState`, `@BotClearChatState`
 - [Return Types](#return-types)
-- [Model Classes](#model-classes) — `BotRequest`, `BotResponse`, `BotMetadata`, `BotMarkupContext`, `BotDynamicCallbackData`, `ReplyOptions`, `SendReplyOptions`
+- [Model Classes](#model-classes) — `BotRequest`, `BotResponse`, `BotMetadata`, `BotMarkupContext`, `ReplyOptions`, `SendReplyOptions`, `BotRequestAttributes`
 - [Dynamic Callbacks](#dynamic-callbacks) — `@BotDynamicCallbackQuery`, `BotDynamicCallbackData`, `BotDynamicCallbackQueryService`
-- [Extension Interfaces](#extension-interfaces) — `BotFilter`, `BotArgumentResolver`, `BotReturnTypeHandler`, `BotReplyAction`, `BotHandlerInvocationFilter`, `BotChatStateService`, `BotUpdatePublisher`, `BotHandlerConditionContributor`, `BotStartTrigger`, `BotHandler`, `BotHandlerCondition`, `BotInlineQueryMatcher`, `BotReplyButtonMatcher`, `BotMarkupRegistry`, `MarkupAware`
-- [Provider Interfaces](#provider-interfaces) — `EasygramTelegramClientProvider`, `EasygramOkHttpClientProvider`, `EasygramObjectMapperProvider`, `EasygramExecutorServiceProvider`, `EasygramTelegramUrlProvider`, `EasygramKafkaProducerFactoryProvider`, `EasygramKafkaConsumerFactoryProvider`, `EasygramRabbitConnectionFactoryProvider`
-- [Advanced SPI](#advanced-spi) — `BotMetaDataResolver`, `BotMetaDataDefaultResolver`, `BotMetaDataSpecResolver`, `BotHandlerInvocationContext`, `BotHandlerException`
+- [Extension Interfaces](#extension-interfaces) — `BotFilter`, `BotArgumentResolver`, `BotReturnTypeHandler`, `BotReturnTypeHandlerAdapter`, `BotReplyAction`, `BotHandlerInvocationFilter`, `BotChatStateService`, `BotUpdatePublisher`, `BotHandlerConditionContributor`, `BotStartTrigger`, `BotHandler`, `BotHandlerCondition`, `BotInlineQueryMatcher`, `BotReplyButtonMatcher`, `BotMarkupRegistry`, `MarkupAware`
+- [Provider Interfaces](#provider-interfaces) — `EasygramTelegramClientProvider`, `EasygramOkHttpClientProvider`, `EasygramObjectMapperProvider`, `EasygramExecutorServiceProvider`, `EasygramTelegramUrlProvider`, long-polling providers (`EasygramBackOffProvider`, `EasygramGetUpdatesGeneratorProvider`, `EasygramScheduledExecutorServiceProvider`), `EasygramKafkaProducerFactoryProvider`, `EasygramKafkaTemplateProvider`, `EasygramKafkaConsumerFactoryProvider`, `EasygramRabbitConnectionFactoryProvider`, `EasygramRabbitTemplateProvider`
+- [Advanced SPI](#advanced-spi) — `BotMetaDataResolver`, `BotMetaDataDefaultResolver`, `BotMetaDataSpecResolver`, `BotMethodHandlerFactory`, `BotMarkupFactory`, `BotHandlerInvocationContext`, `BotHandlerException`, `BotConfigurer`, `BotTransportType`
 - [i18n Services](#i18n-services-core-i18n) — `BotLocaleResolver`, `BotMessageSource`, `BotKeyboardFactory`
 - [Observability](#observability-core-observability) — `BotHealthIndicator`, `BotInfoContributor`, `BotObservabilityFilter`
 - [Filter Order Constants](#filter-order-constants)
@@ -36,7 +36,7 @@ Complete reference for all easygram annotations, interfaces, model classes, and 
 
 ### @BotController
 
-**Package:** `uz.osoncode.easygram.core.annotation`
+**Package:** `uz.osoncode.easygram.core.stereotype`
 **Target:** `TYPE`
 
 Marks a class as a bot controller. All handler method annotations (`@BotCommand`, `@BotText`, etc.) inside are scanned and registered at startup. Equivalent to Spring's `@Component` — auto-detected by component scanning.
@@ -60,17 +60,19 @@ public class StartController {
 
 ### @BotControllerAdvice
 
-**Package:** `uz.osoncode.easygram.core.annotation`
+**Package:** `uz.osoncode.easygram.core.stereotype`
 **Target:** `TYPE`
 
-Marks a class as a global exception handler. `@BotExceptionHandler` methods inside apply to all `@BotController` classes. Controller-local handlers always take priority over advice handlers for the same exception type.
+Marks a class as a global exception handler. `@BotExceptionHandler` methods inside apply to all `@BotController` classes, and they are the only handlers that see exceptions thrown outside a controller (for example by a `BotFilter`). Controller-local handlers are always consulted before advice handlers, whatever their exception types; within each group the most specific exception type wins *(enforced since 0.1.0)*.
 
 | Attribute | Type | Default | Description |
 |---|---|---|---|
 | `value` | `String` | `""` | Optional bean name |
-| `basePackages` | `String[]` | `{}` | Restrict to controllers in these packages |
+| `basePackages` | `String[]` | `{}` | Restrict to controllers whose package name starts with one of these |
 | `assignableTypes` | `Class<?>[]` | `{}` | Restrict to controllers assignable to these types |
 | `annotations` | `Class<? extends Annotation>[]` | `{}` | Restrict to controllers annotated with these annotations |
+
+When several scope attributes are set, a controller matching **any** of them is in scope. All empty (the default) means the advice applies to every controller.
 
 ```java
 @BotControllerAdvice
@@ -131,12 +133,14 @@ Registers a method as a keyboard factory under a string ID in `BotMarkupRegistry
 
 | Attribute | Type | Required | Description |
 |---|---|---|---|
-| `value` | `String` | | Registry key used with `@BotReplyMarkup("id")` and `.withMarkup("id")` |
+| `value` | `String` | yes | Registry key used with `@BotReplyMarkup("id")` and `.withMarkup("id")` |
 
 **Supported method signatures:**
 - `() → ReplyKeyboard` — static, no context
 - `(BotRequest) → ReplyKeyboard` — locale/user-aware
-- Any combination of parameters resolvable by the argument resolver system (`User`, `Chat`, `Locale`, `BotRequest`, etc.)
+- Any combination of parameters resolvable by the argument resolver system (`User`, `Chat`, `Locale`, `BotRequest`, `BotMarkupContext`, etc.)
+
+**State-bound keyboards:** adding `@BotChatState("STATE")` to a `@BotMarkup` method also registers the factory as the default keyboard for that chat state. A handler that returns no keyboard or markup ID, and is in that state or forwards to it with `@BotForwardChatState`, gets the keyboard attached automatically. An empty `@BotChatState` on a `@BotMarkup` method is ignored. In edit-message replies only an `InlineKeyboardMarkup` state keyboard is applied.
 
 ```java
 @BotConfiguration
@@ -174,7 +178,9 @@ public class Markups {
 **Package:** `uz.osoncode.easygram.core.annotation`
 **Target:** `METHOD`
 
-Controls handler execution priority within the same routing tier. Lower value = higher priority. State-specific handlers always beat state-agnostic ones at equal order.
+Controls handler execution priority within the same routing tier. Lower value = higher priority.
+
+The dispatcher searches three tiers in turn: handlers restricted by `@BotChatState`, then specific state-agnostic handlers, then defaults (`@BotDefaultCommand`, `@BotTextDefault`, `@BotDefaultCallbackQuery`, `@BotDefaultHandler`). `@BotOrder` sorts handlers inside a tier. At equal order a state-specific handler sorts first, and *(since 0.1.0)* a specific mapping sorts before a catch-all one (a routing annotation with an empty value such as `@BotCommand()` or `@BotText()`, or `@BotDefaultHandler`).
 
 | Attribute | Type | Default |
 |---|---|---|
@@ -196,7 +202,9 @@ public String lowPriorityStart() { ... }
 
 All routing annotations live in `uz.osoncode.easygram.core.bind.annotation`.
 
-**Injectable parameters for all handler methods:** `Update`, `User`, `Chat`, `TelegramClient`, `BotRequest`, `BotResponse`, and any type provided by a registered `BotArgumentResolver`.
+**Injectable parameters for all handler methods:** `Update`, `User`, `Chat`, `TelegramClient`, `BotRequest`, `BotResponse`, and any type provided by a registered `BotArgumentResolver`. Any of them can also be declared as `Optional<T>`; a parameter that no resolver supports fails the invocation with `IllegalStateException`.
+
+Two handlers with the same mapping (annotation, value and effective chat state in the same tier) fail application startup with a `BeanCreationException`.
 
 ---
 
@@ -204,11 +212,13 @@ All routing annotations live in `uz.osoncode.easygram.core.bind.annotation`.
 
 **Target:** `METHOD`
 
-Routes a command message (text starting with `/`). Empty `value()` matches any command not matched by a specific handler (same as `@BotDefaultCommand`).
+Routes a command message (text starting with `/`). The leading `/` is optional in `value()` (`"start"` and `"/start"` are equivalent). Empty `value()` matches any command not matched by a specific handler (same role as `@BotDefaultCommand`; it fires since 0.1.0 — before, an empty value matched nothing).
 
 | Attribute | Type | Default | Description |
 |---|---|---|---|
 | `value` | `String[]` | `{}` | Command strings (e.g. `"/start"`). Empty = any unmatched command |
+
+*Since 0.1.0:* the command ends at the first whitespace of any kind (`"/start\npayload"` is `/start`), and a `/start@SomeBot` suffix is accepted only when it names this bot (case-insensitive). Commands addressed to another bot in a group are ignored.
 
 ```java
 @BotCommand("/start")
@@ -245,7 +255,7 @@ public String onUnknownCommand(@BotCommandValue String cmd) {
 
 **Target:** `METHOD`
 
-Routes exact text messages (case-sensitive, full-string equality). Empty `value()` matches any text not matched by a more specific handler.
+Routes exact text messages (case-sensitive, full-string equality). Empty `value()` matches any non-command text (not starting with `/`) not matched by a more specific handler *(fires since 0.1.0)*.
 
 | Attribute | Type | Default | Description |
 |---|---|---|---|
@@ -267,11 +277,11 @@ public String onYes() { return "Confirmed!"; }
 
 **Target:** `METHOD`
 
-Routes text messages matching a regular expression. Matching uses `Matcher.find()` (substring). Use `^` and `$` anchors for full-string matching. Patterns are compiled once at startup and cached.
+Routes text messages matching a regular expression. Matching uses `Matcher.find()` (substring). Use `^` and `$` anchors for full-string matching. Each pattern is compiled on first use and cached.
 
 | Attribute | Type | Required | Description |
 |---|---|---|---|
-| `value` | `String[]` | | Regex patterns — fires if **any** pattern matches |
+| `value` | `String[]` | yes | Regex patterns — fires if **any** pattern matches |
 
 ```java
 // Full-string phone number match
@@ -314,7 +324,7 @@ public String onAnyText(@BotTextValue String text) {
 
 **Target:** `METHOD`
 
-Routes inline keyboard callback queries by exact data string. Empty `value()` matches any callback not matched by a specific handler.
+Routes inline keyboard callback queries by exact data string. Empty `value()` matches any callback that carries `data` and is not matched by a specific handler *(fires since 0.1.0)*.
 
 | Attribute | Type | Default | Description |
 |---|---|---|---|
@@ -330,7 +340,7 @@ public String onPage(@BotCallbackQueryData String data) {
 }
 ```
 
-**Extra injectable parameters:** `@BotCallbackQueryData String`.
+**Extra injectable parameters:** `@BotCallbackQueryData String`, `CallbackQuery`.
 
 ---
 
@@ -359,9 +369,11 @@ Routes inline keyboard callback queries by a **type** stored server-side via `Bo
 
 | Attribute | Type | Default | Description |
 |---|---|---|---|
-| `value` | `String[]` | `{}` | Type strings to match against `BotDynamicCallbackData.getType()`. Empty = any unmatched dynamic callback |
+| `value` | `String[]` | `{}` | Type strings to match against `BotDynamicCallbackData.getType()`. Declare at least one — an empty value matches no callback |
 
 **Extra injectable parameters:** `BotDynamicCallbackData` (the resolved payload).
+
+A callback whose data has no stored payload, or that carries no `data` at all (game buttons send `game_short_name`), does not match; it falls through to `@BotCallbackQuery` / `@BotDefaultCallbackQuery` *(callbacks without data are skipped safely since 0.1.0)*.
 
 ```java
 // When building the keyboard:
@@ -398,16 +410,17 @@ public String onProduct(BotDynamicCallbackData data) {
 
 ---
 
-
+### @BotContact
 
 **Target:** `METHOD`
 
 Routes messages containing a shared contact (phone number, name, etc.).
 
+**Extra injectable parameters:** `Contact`.
+
 ```java
 @BotContact
-public String onContact(Update update) {
-    Contact c = update.getMessage().getContact();
+public String onContact(Contact c) {
     return "Received: " + c.getFirstName() + " — " + c.getPhoneNumber();
 }
 ```
@@ -420,10 +433,11 @@ public String onContact(Update update) {
 
 Routes messages containing a shared location.
 
+**Extra injectable parameters:** `Location`.
+
 ```java
 @BotLocation
-public String onLocation(Update update) {
-    Location loc = update.getMessage().getLocation();
+public String onLocation(Location loc) {
     return "Location: " + loc.getLatitude() + ", " + loc.getLongitude();
 }
 ```
@@ -434,11 +448,11 @@ public String onLocation(Update update) {
 
 **Target:** `METHOD`
 
-Routes text messages matching a reply keyboard button label. With `core-i18n` on the classpath, `value()` strings are treated as `MessageSource` keys and resolved per request locale before matching.
+Routes text messages matching a reply keyboard button label. When i18n is enabled (`core-i18n` on the classpath **and** `easygram.i18n.enabled=true`), `value()` strings are treated as `MessageSource` keys and resolved per request locale before matching.
 
 | Attribute | Type | Required | Description |
 |---|---|---|---|
-| `value` | `String[]` | | Button labels or i18n message keys |
+| `value` | `String[]` | yes | Button labels or i18n message keys |
 
 ```java
 @BotReplyButton(" Cancel")
@@ -461,7 +475,7 @@ public String onCancel() { return "Cancelled."; }
 
 Routes updates where a user edits a previously-sent text or media message. The original message is replaced in Telegram but the bot receives the edited copy.
 
-**Injectable parameters:** `Message` (the edited message), `User`, `Chat`, `Update`, `BotRequest`, `BotResponse`, `TelegramClient`.
+**Injectable parameters:** `Message` (the edited message), `User`, `Chat`, `Update`, `BotRequest`, `BotResponse`, `TelegramClient`. `Message` and `@BotTextValue` resolve from this update type since 0.1.0 (earlier versions injected `null`).
 
 ```java
 @BotEditedMessage
@@ -480,7 +494,7 @@ public void onEdited(Message edited, User user) {
 
 Routes messages posted to a Telegram channel where the bot is an admin. `User` is not available (channel posts have no sender user); use `Chat` for the channel details.
 
-**Injectable parameters:** `Message` (the channel post), `Chat`, `Update`, `BotRequest`, `BotResponse`, `TelegramClient`.
+**Injectable parameters:** `Message` (the channel post), `Chat`, `Update`, `BotRequest`, `BotResponse`, `TelegramClient`. `Message` and `@BotTextValue` resolve from this update type since 0.1.0 (earlier versions injected `null`).
 
 ```java
 @BotChannelPost
@@ -499,7 +513,7 @@ public void onChannelPost(Message post, Chat channel) {
 
 Routes updates when a previously-published channel post is edited.
 
-**Injectable parameters:** `Message` (the edited channel post), `Chat`, `Update`, `BotRequest`, `BotResponse`, `TelegramClient`.
+**Injectable parameters:** `Message` (the edited channel post), `Chat`, `Update`, `BotRequest`, `BotResponse`, `TelegramClient`. `Message` and `@BotTextValue` resolve from this update type since 0.1.0 (earlier versions injected `null`).
 
 ```java
 @BotEditedChannelPost
@@ -543,7 +557,7 @@ public void onSearchInline(@BotInlineQueryValue String text, InlineQuery query) 
 }
 ```
 
-**With `core-i18n`** — values are treated as message-bundle keys resolved per user locale.
+**With i18n enabled** (`core-i18n` plus `easygram.i18n.enabled=true`) — values are treated as message-bundle keys resolved per user locale.
 A single annotation covers all languages automatically:
 
 ```java
@@ -556,7 +570,7 @@ public void onSearchInline(InlineQuery query, @BotInlineQueryValue String text) 
 }
 ```
 
-The matching strategy is provided by `BotInlineQueryMatcher` (default: exact-text; with `core-i18n`: locale-aware). Override the bean to implement custom matching logic.
+The matching strategy is provided by `BotInlineQueryMatcher` (default: exact-text; with i18n enabled: locale-aware). Override the bean to implement custom matching logic.
 
 ---
 
@@ -567,12 +581,12 @@ The matching strategy is provided by `BotInlineQueryMatcher` (default: exact-tex
 
 Routes the feedback event sent by Telegram when a user selects one of the inline results your bot returned. Requires **inline feedback** to be enabled in BotFather.
 
-**Injectable parameters:** `ChosenInlineResult`, `@BotChosenInlineResultId String` (the chosen result's ID), `User`, `Update`, `BotRequest`, `BotResponse`, `TelegramClient`.
+**Injectable parameters:** `ChosenInlineQuery` (telegrambots' type for the `chosen_inline_result` payload), `@BotChosenInlineResultId String` (the chosen result's ID), `User`, `Update`, `BotRequest`, `BotResponse`, `TelegramClient`.
 
 ```java
 @BotChosenInlineResult
 public void onChosen(
-        ChosenInlineResult result,
+        ChosenInlineQuery result,
         @BotChosenInlineResultId String resultId,
         User user) {
     analytics.track(user.getId(), "inline_chosen", resultId);
@@ -779,7 +793,7 @@ public void onBusinessConnection(BusinessConnection connection) {
 
 Routes messages sent by customers to a connected Telegram Business account. The bot receives these to provide automated responses on behalf of the business.
 
-**Injectable parameters:** `Message`, `User`, `Chat`, `Update`, `BotRequest`, `BotResponse`, `TelegramClient`.
+**Injectable parameters:** `Message`, `User`, `Chat`, `Update`, `BotRequest`, `BotResponse`, `TelegramClient`. `Message` and `@BotTextValue` resolve from this update type since 0.1.0 (earlier versions injected `null`).
 
 ```java
 @BotBusinessMessage
@@ -799,7 +813,7 @@ public void onBusinessMessage(Message message, User customer) {
 
 Routes edit events for messages that were previously received via a connected business account.
 
-**Injectable parameters:** `Message` (the edited message), `User`, `Chat`, `Update`, `BotRequest`, `BotResponse`, `TelegramClient`.
+**Injectable parameters:** `Message` (the edited message), `User`, `Chat`, `Update`, `BotRequest`, `BotResponse`, `TelegramClient`. `Message` and `@BotTextValue` resolve from this update type since 0.1.0 (earlier versions injected `null`).
 
 ```java
 @BotEditedBusinessMessage
@@ -855,9 +869,9 @@ public void onPaidMediaPurchased(Update update, User buyer) {
 
 ### @BotDefaultHandler
 
-**Target:** `METHOD`, `TYPE`
+**Target:** `METHOD`
 
-Global catch-all — matches any update not handled by a more specific handler.
+Global catch-all — matches any update not handled by a more specific handler. At equal `@BotOrder` it yields to the per-kind defaults (`@BotDefaultCommand`, `@BotTextDefault`, `@BotDefaultCallbackQuery`) regardless of bean order *(since 0.1.0)*.
 
 ```java
 @BotDefaultHandler
@@ -872,11 +886,20 @@ public String onDefault() {
 
 **Target:** `METHOD`
 
-Handles exceptions thrown by handler methods. Declare inside `@BotController` (controller-scoped) or `@BotControllerAdvice` (global). Controller-local handlers take priority over advice handlers for the same type.
+Handles exceptions thrown while an update is processed. Declare inside `@BotController` (controller-scoped) or `@BotControllerAdvice` (global).
 
 | Attribute | Type | Required | Description |
 |---|---|---|---|
-| `value` | `Class<? extends Throwable>[]` | | Exception types this handler handles |
+| `value` | `Class<? extends Throwable>[]` | yes | Exception types this handler handles (subclasses match too) |
+
+**Resolution rules** *(enforced since 0.1.0)*:
+
+- A handler in a `@BotController` handles only exceptions raised while **that** controller handled the update. Exceptions thrown outside any controller (e.g. in a `BotFilter`) reach only `@BotControllerAdvice` handlers.
+- Controller-local handlers are consulted before advice handlers; within each group the most specific exception type wins.
+- If no handler matches the exception itself, its cause chain is searched (outermost cause first), as Spring MVC does. `@BotExceptionHandler(TelegramApiException.class)` therefore receives send failures that the framework wraps in a `RuntimeException`.
+- An exception is routed to the handlers once per update, not once per filter.
+- `@BotChatState` on the handler method (or its class) restricts it to those chat states. `@BotReplyMarkup`, `@BotClearMarkup` and `@BotParseMode` apply to its return value as for regular handlers.
+- Two handlers for the same exception type and chat state in the same controller (or across advice classes) fail startup.
 
 ```java
 // In a controller — handles RuntimeException thrown by this controller's handlers only
@@ -893,7 +916,7 @@ public String onBadInput(Throwable ex) {
 }
 ```
 
-**Injectable parameters:** `Throwable` (the thrown exception), `User`, `Chat`, `BotRequest`, `BotResponse`, `Update`, `TelegramClient`.
+**Injectable parameters:** `Throwable` or any subtype (the matched exception — the cause, when matched through the cause chain), `User`, `Chat`, `BotRequest`, `BotResponse`, `Update`, `TelegramClient`.
 
 ---
 
@@ -907,7 +930,7 @@ All parameter annotations live in `uz.osoncode.easygram.core.bind.annotation`.
 
 **Target:** `PARAMETER`
 
-Injects the matched command string (e.g. `"/start"`).
+Injects the command token — the message text up to the first space (e.g. `"/start"`; `"/start@MyBot"` when the user addressed the bot by username).
 
 ```java
 @BotCommand("/start")
@@ -923,7 +946,7 @@ public String onStart(@BotCommandValue String cmd) {
 
 **Target:** `PARAMETER`
 
-Injects the full raw message text.
+Injects the full raw message text. Since 0.1.0 the text is read from whichever message the update carries — message, edited message, channel post, edited channel post, business message or edited business message — instead of only `update.message`.
 
 ```java
 @BotTextDefault
@@ -938,7 +961,7 @@ public String echo(@BotTextValue String text) {
 
 **Target:** `PARAMETER`
 
-Injects the callback query data string.
+Injects the callback query data string. To get the whole callback, declare a `CallbackQuery` parameter instead.
 
 ```java
 @BotCallbackQuery("action_buy")
@@ -953,9 +976,11 @@ public String onBuy(@BotCallbackQueryData String data) {
 
 **Target:** `PARAMETER`
 
-Injects a typed positional argument following a command. For `/start 42`, injects `42` as the declared type. Conversion is performed via Jackson.
+Injects the argument following a command. For `/start 42`, injects `42` as the declared type. The second whitespace-separated token of the message text is converted with the framework `ObjectMapper` (`convertValue(token, type)`); further tokens are ignored.
 
-Supported types include: `String`, `Integer`, `Long`, `Boolean`, `Double`, and any Jackson-deserializable type.
+Supported types: `String`, `Integer`, `Long`, `Boolean`, `Double`, their primitives, enums, and other types Jackson can build from a single string value. A JSON object such as `{"id":7}` is **not** parsed into a POJO — the token is a string value, so conversion fails.
+
+When the command has no argument the parameter is `null`; for a primitive parameter (`int`, `boolean`, …) its default value (`0` / `false`) is injected instead *(since 0.1.0 — earlier versions failed with "argument type mismatch")*.
 
 ```java
 // User sends: /start 42
@@ -964,10 +989,10 @@ public String onDeepLink(@BotCommandQueryParam Integer referralCode) {
     return "Referred by: " + referralCode;
 }
 
-// User sends: /open {"userId":7,"role":"admin"}
-@BotCommand("/open")
-public String onOpen(@BotCommandQueryParam MyParams params) {
-    return "Opening for: " + params.getUserId();
+// User sends: /age 30  (or just /age → age == 0)
+@BotCommand("/age")
+public String onAge(@BotCommandQueryParam int age) {
+    return "Age: " + age;
 }
 ```
 
@@ -1007,7 +1032,11 @@ public void onPreCheckout(@BotPreCheckoutPayload String payload, PreCheckoutQuer
 **Package:** `uz.osoncode.easygram.core.bind.annotation`
 **Target:** `METHOD`
 
-Attaches a pre-registered keyboard to the response by looking it up in `BotMarkupRegistry` at invocation time. Acts as a **fallback** — only applied if the return value itself carries no markup (i.e. `PlainReply.withMarkup(...)` takes precedence).
+Attaches a pre-registered keyboard to the response by looking it up in `BotMarkupRegistry` at invocation time. Acts as a **fallback** — only applied if the return value itself carries no keyboard or markup ID (i.e. `PlainReply.withMarkup(...)` / `.withKeyboard(...)` take precedence). An explicit `.removeMarkup()` on the return value also wins over it *(since 0.1.0)*.
+
+| Attribute | Type | Required | Description |
+|---|---|---|---|
+| `value` | `String` | yes | ID of a `@BotMarkup` factory. A blank value fails startup |
 
 ```java
 @BotCommand("/menu")
@@ -1026,7 +1055,7 @@ Compatible with `String`, `PlainReply`, and `LocalizedReply` return types.
 **Package:** `uz.osoncode.easygram.core.bind.annotation`
 **Target:** `METHOD`
 
-Sends a `ReplyKeyboardRemove` along with the response. Always overrides `@BotReplyMarkup` when both are present.
+Sends a `ReplyKeyboardRemove` along with the response. Always overrides `@BotReplyMarkup`, a state-bound keyboard and any keyboard or markup ID set on the return value. In an edit-message reply it clears the inline keyboard instead.
 
 ```java
 @BotCommand("/cancel")
@@ -1076,21 +1105,34 @@ return PlainReply.of("<b>text</b>").withParseMode("HTML");
 return LocalizedReply.of("msg.key").withParseMode("HTML");
 ```
 
+When a method has `@BotParseMode` and its return value also sets a parse mode, the annotation wins.
+
 *Since 0.0.6*
 
 ---
 
 ## Chat State Annotations
 
-All chat state annotations live in `uz.osoncode.easygram.core.bind.annotation` (and `core-chatstate`).
+`@BotChatState` lives in `uz.osoncode.easygram.core.chatstate`; `@BotForwardChatState` and `@BotClearChatState` live in `uz.osoncode.easygram.core.bind.annotation`. All three are in `core-api`; the default `BotChatStateService` implementation comes from `core-chatstate`.
 
 ---
 
 ### @BotChatState
 
+**Package:** `uz.osoncode.easygram.core.chatstate`
 **Target:** `METHOD`, `TYPE`
 
-Restricts a handler to run only when the chat's current state matches one of the declared values. On a class, applies as the default for all methods in that class.
+Restricts a handler to run only when the chat's current state matches one of the declared values. On a class, applies as the default for all methods in that class; a method-level annotation replaces the class-level one. Also honoured on `@BotExceptionHandler` methods, and on `@BotMarkup` methods to bind a [state keyboard](#botmarkup).
+
+| Attribute | Type | Default | Description |
+|---|---|---|---|
+| `value` | `String[]` | `{}` | States in which the handler fires. Empty = any state |
+
+| Constant | Value | Description |
+|---|---|---|
+| `ANY` | `""` | "Any state" — same as an empty annotation; makes a method-level override explicit |
+
+*Since 0.1.0* the values are normalised once per handler: blank values (including `ANY`) are dropped and duplicates removed. An annotation left with no values places no state restriction — before 0.1.0, `@BotChatState(BotChatState.ANY)` was compared as the literal state `""` and never matched.
 
 ```java
 // Method-level: run only in AWAITING_PHONE state
@@ -1120,11 +1162,15 @@ public class RegistrationController {
 **Package:** `uz.osoncode.easygram.core.bind.annotation`
 **Target:** `METHOD`
 
-Transitions the chat to a new state **after** the handler method returns successfully.
+Transitions the chat to a new state **after** the handler method returns successfully. Ignored when the update has no chat or no `BotChatStateService` bean exists. If `@BotClearChatState` is also present, it wins.
 
 | Attribute | Type | Required | Description |
 |---|---|---|---|
-| `value` | `String` | | State name to set |
+| `value` | `String` | yes | State name to set. `BotForwardChatState.ANY` (`""`) clears the state |
+
+| Constant | Value | Since | Description |
+|---|---|---|---|
+| `ANY` | `""` | 0.0.7 | Forward to "no state" — clears the chat state and selects no state keyboard (works since 0.1.0; 0.0.7 rejected it at startup) |
 
 ```java
 @BotTextDefault
@@ -1143,7 +1189,7 @@ public String step1(@BotTextValue String name, BotRequest request) {
 **Package:** `uz.osoncode.easygram.core.bind.annotation`
 **Target:** `METHOD`
 
-Clears the chat state (sets to `null`) **after** the handler method returns successfully.
+Clears the chat state (sets to `null`) **after** the handler method returns successfully. Ignored when the update has no chat or no `BotChatStateService` bean exists. Takes precedence over `@BotForwardChatState` on the same method.
 
 ```java
 @BotCommand("/done")
@@ -1163,17 +1209,15 @@ Handler methods may return any of the following types. `null` is treated as no-o
 |---|---|---|
 | `void` | `core` | No message sent |
 | `null` | `core` | No-op — same as `void` |
-| `String` | `core` | `SendMessage` to current chat. `@BotReplyMarkup`/`@BotParseMode`/`@BotClearMarkup` applied by `BotStringReturnHandler` |
+| `String` | `core` | `SendMessage` to current chat (skipped with a warning when the update has no chat). When `@BotReplyMarkup`, `@BotClearMarkup`, `@BotParseMode` or a state-bound keyboard applies, `MarkupApplicationFilter` wraps the text in a `PlainReply` first |
 | `PlainReply` | `core` | `SendMessage` with optional markup, parse mode, and delivery options (since 0.0.6). Implements `MarkupAware`. Actions routed through `BotReplyActionChain` |
-| `BotApiMethod<?>` | `core` | Enqueued and executed directly by `BotApiSenderFilter` |
-| `Collection<BotApiMethod<?>>` | `core` | All methods enqueued and executed in order |
+| `BotApiMethod<?>` | `core` | Enqueued and executed by `BotApiMethodsSenderFilter` after the chain returns |
+| `Collection<BotApiMethod<?>>` | `core` | All methods enqueued and executed in order. Wildcard element types such as `List<? extends BotApiMethod<?>>` are accepted since 0.1.0 |
 | `Collection<Object>` | `core` | Each element individually dispatched to matching `BotReturnTypeHandler` via `supportsElement()` |
-| `LocalizedReply` | `core-i18n` | `MessageSource` key lookup resolved to locale-aware `SendMessage`. Implements `MarkupAware`. Actions routed through `BotReplyActionChain` (since 0.0.6) |
+| `LocalizedReply` | `core-i18n` | Key resolved through `BotMessageSource` (a missing key is sent as the key itself, with a warning). Implements `MarkupAware`. Actions routed through `BotReplyActionChain` (since 0.0.6) |
 
 :::info Removed in 0.0.6
-`PlainTextTemplate` and `LocalizedTemplate` were removed in 0.0.6.
-Use `PlainReply.of("Hello, {0}!", name)` or `LocalizedReply.of("msg.key", name)` with standard Java `MessageFormat` `{n}` tokens instead.
-See the [0.0.5 → 0.0.6 migration guide](./migration/0.0.5-to-0.0.6.md) for full migration instructions.
+The former `PlainTextTemplate` and `LocalizedTemplate` types no longer exist. Use `PlainReply.of("Hello, {0}!", name)` or `LocalizedReply.of("msg.key", name)` with standard Java `MessageFormat` `{n}` tokens — see the [0.0.5 → 0.0.6 migration guide](./migration/0.0.5-to-0.0.6.md).
 :::
 
 ### PlainReply — Fluent API
@@ -1214,6 +1258,9 @@ PlainReply.builder()
     .text("Choose:")
     .args(user.getFirstName())
     .markupId("main_menu")
+    .markupParams(Map.of("page", 2))  // params for the @BotMarkup factory
+    // .keyboard(myKeyboard)          // direct keyboard (wins over markupId)
+    // .removeMarkup()                // send ReplyKeyboardRemove
     .parseMode("HTML")                // since 0.0.6
     .disableNotification(true)        // since 0.0.6
     .protectContent(true)             // since 0.0.6
@@ -1249,19 +1296,9 @@ PlainReply.builder()
 | `withReplyParameters(ReplyParameters)` | `PlainReply` | 0.0.6 |
 | `withLinkPreviewOptions(LinkPreviewOptions)` | `PlainReply` | 0.0.6 |
 
-:::danger Removed in 0.0.6 — PlainTextTemplate
-`PlainTextTemplate` was removed in version 0.0.6. Migrate to `PlainReply` with `{n}` MessageFormat args:
+`withMarkup(...)`, `withKeyboard(...)` and `removeMarkup()` replace each other (setting one clears the others). `withCallbackAlert()`, `withCallbackUrl(...)` and `withCallbackCacheTime(...)` also switch on `asAnswerCallbackQuery()`. `getOptions()` returns the underlying [`ReplyOptions`](#replyoptions).
 
-```java
-// Before (0.0.5)
-PlainTextTemplate.of("Hello, #{0}! You have #{1} messages.", name, count)
-
-// After (0.0.6)
-PlainReply.of("Hello, {0}! You have {1} messages.", name, count)
-```
-
-See the [0.0.5 → 0.0.6 migration guide](./migration/0.0.5-to-0.0.6.md) for full details.
-:::
+In the builder, `callbackUrl(null)` and `callbackCacheTime(null)` clear the value. *Since 0.1.0* `markupId(...)` no longer resets `markupParams` / `keyboard` set earlier on the builder, so the call order no longer matters.
 
 ### LocalizedReply — Fluent API *(core-i18n)*
 
@@ -1327,27 +1364,9 @@ LocalizedReply.builder()
 | `withReplyParameters(ReplyParameters)` | `LocalizedReply` | 0.0.6 |
 | `withLinkPreviewOptions(LinkPreviewOptions)` | `LocalizedReply` | 0.0.6 |
 
-:::danger Removed in 0.0.6 — LocalizedTemplate
-`LocalizedTemplate` was removed in version 0.0.6. Migrate to `LocalizedReply` with standard `{n}` MessageFormat tokens in your message bundles:
+The builder also offers `markupParams(Map)`, `keyboard(ReplyKeyboard)` and `removeMarkup()`, and the withers combine exactly as on `PlainReply`. `LocalizedReply` has no `withArgs` — pass args to `of(key, args...)` or `builder().args(...)`.
 
-```properties
-# Before (0.0.5) — bot.properties using #{n} tokens
-welcome.title=Welcome, #{0}!
-
-# After (0.0.6) — standard MessageFormat {n} tokens
-welcome.title=Welcome, {0}!
-```
-
-```java
-// Before (0.0.5)
-LocalizedTemplate.of("${welcome.title}\n\nHello, #{0}!", user.getFirstName())
-
-// After (0.0.6)
-LocalizedReply.of("welcome.title", user.getFirstName())
-```
-
-See the [0.0.5 → 0.0.6 migration guide](./migration/0.0.5-to-0.0.6.md) for full details.
-:::
+*Since 0.1.0* `LocalizedReply.Builder` behaves like `PlainReply.Builder`: `markupId(...)` keeps earlier `markupParams` / `keyboard`, `callbackUrl(null)` no longer switches callback answering on, and `callbackCacheTime(null)` clears the value instead of throwing `NullPointerException`.
 
 ---
 
@@ -1456,8 +1475,11 @@ Throwable getThrowable() // populated inside @BotExceptionHandler
 // Request-scoped attribute store
 void setAttribute(String key, Object value) // null value removes the key
 <T> T getAttribute(String key)
+<T> T getAttribute(String key, Class<T> type) // checked cast; null if absent (since 0.0.7)
 Map<String,Object> getAttributes() // unmodifiable view
 ```
+
+Framework-managed attribute keys are named in [`BotRequestAttributes`](#botrequestattributes).
 
 **Sharing data between filters and handlers via attributes:**
 
@@ -1475,7 +1497,9 @@ Long userId = request.getAttribute("userId");
 
 **Package:** `uz.osoncode.easygram.core.model`
 
-The per-request response accumulator. Queued `BotApiMethod` calls are executed in insertion order by `BotApiSenderFilter` after the full filter chain completes.
+The per-request response accumulator. Queued `BotApiMethod` calls are executed in insertion order by `BotApiMethodsSenderFilter` after the rest of the filter chain completes.
+
+`BotApiMethodsSenderFilter` attempts every queued method. A 4xx Bot API error (other than 429) is logged and skipped. *Since 0.1.0* a 429 (rate limit), a 5xx error or a network failure is rethrown after the remaining methods have been attempted, so it reaches the `@BotControllerAdvice` exception handlers and, if none handles it, the transport. Before 0.1.0 a 429 was swallowed like other 4xx errors.
 
 ```java
 void addBotApiMethod(BotApiMethod<?> method)
@@ -1512,7 +1536,7 @@ public void doFilter(BotRequest request, BotResponse response, BotFilterChain ch
 
 **Package:** `uz.osoncode.easygram.core.model`
 
-Bot's own registration data. Available via `BotRequest.getBotMetadata()`.
+Bot's own registration data, filled from the `getMe` call at startup. Available via `BotRequest.getBotMetadata()`.
 
 ```java
 Long getId()
@@ -1560,8 +1584,6 @@ public ReplyKeyboard productKeyboard(BotMarkupContext ctx) {
 
 ---
 
-## Model Classes
-
 ### ReplyOptions
 
 **Package:** `uz.osoncode.easygram.core.reply`
@@ -1577,6 +1599,8 @@ Immutable record that groups all shared options for `PlainReply` and `LocalizedR
 | **Delivery** | `parseMode`, `disableNotification`, `protectContent`, `messageThreadId`, `replyParameters`, `linkPreviewOptions` |
 
 `ReplyOptions.DEFAULTS` — singleton with all fields null / false; use as the starting point.
+
+Each field has a `with…` method returning a new instance (`withMarkupId(String)`, `withMarkupId(String, Map)`, `withKeyboard`, `withRemoveMarkup`, `withEditMessage`, `withAnswerCallbackQuery`, `withCallbackAlert`, `withCallbackUrl`, `withCallbackCacheTime`, `withParseMode`, `withDisableNotification`, `withProtectContent`, `withMessageThreadId`, `withReplyParameters`, `withLinkPreviewOptions`). `toSendReplyOptions()` extracts the delivery subset.
 
 Typically not used directly by application code — use the `PlainReply` / `LocalizedReply` wither methods which delegate to `ReplyOptions` internally.
 
@@ -1600,6 +1624,30 @@ Immutable record carrying the delivery options subset passed from the return-typ
 
 Obtained from `ReplyOptions.toSendReplyOptions()` inside the action implementations.
 
+| Member | Description |
+|---|---|
+| `SendReplyOptions.NONE` | All fields `null` — no delivery options |
+| `SendReplyOptions.of(String parseMode)` | Only the parse mode set |
+
+---
+
+### BotRequestAttributes
+
+**Package:** `uz.osoncode.easygram.core.model`
+**Module:** `core-api`
+
+*(Since 0.0.7)* Constants for the `BotRequest` attribute keys the framework sets. Read them with `request.getAttribute(key, type)`.
+
+| Constant | Key | Value type | Set when |
+|---|---|---|---|
+| `CONTROLLER_CLASS` | `"easygram.controllerClass"` | `Class<?>` | Before a controller handler method runs (the unproxied controller class) |
+| `MARKUP_CONTEXT` | `BotMarkupContext.REQUEST_ATTRIBUTE_KEY` | `BotMarkupContext` | While a `@BotMarkup` factory is invoked for a reply that passed markup params |
+| `DYNAMIC_CALLBACK_DATA` | `BotDynamicCallbackData.ATTRIBUTE_KEY` | `BotDynamicCallbackData` | When a `@BotDynamicCallbackQuery` handler matches |
+
+```java
+Class<?> controller = request.getAttribute(BotRequestAttributes.CONTROLLER_CLASS, Class.class);
+```
+
 ---
 
 ## Extension Interfaces
@@ -1621,12 +1669,14 @@ public interface BotFilter {
     default int getOrder() { return Integer.MAX_VALUE; }
 
     /** Return false to skip this filter for the current request. Default: always runs. */
-    default boolean shouldFilter() { return true; }
+    default boolean shouldFilter(BotRequest request, BotResponse response) { return true; }
 
     /** Call chain.doFilter(request, response) to continue; omit to short-circuit. */
     void doFilter(BotRequest request, BotResponse response, BotFilterChain chain);
 }
 ```
+
+`BotFilter` extends `Comparable<BotFilter>` (ordering by `getOrder()`), so filters are sorted without extra configuration. An exception thrown by a filter is routed to `@BotControllerAdvice` exception handlers only — no controller is involved yet.
 
 ```java
 @Component
@@ -1648,7 +1698,7 @@ public class RateLimitFilter implements BotFilter {
 }
 ```
 
-See [Custom Filters](advanced/custom-filters) for more examples.
+See [Custom Filters](./advanced/custom-filters.md) for more examples.
 
 ---
 
@@ -1661,7 +1711,7 @@ Resolves custom types or annotations into handler method parameters.
 ```java
 public interface BotArgumentResolver {
 
-    /** Return true to claim this parameter. Called once per handler registration. */
+    /** Return true to claim this parameter. Called on first use; the match is cached per parameter. */
     boolean supportsParameter(java.lang.reflect.Parameter parameter);
 
     /** Return the resolved value. May return null for optional parameters. */
@@ -1671,7 +1721,9 @@ public interface BotArgumentResolver {
 }
 ```
 
-The framework invokes `supportsParameter` for each unresolved parameter and delegates to the **first matching resolver**. Built-in resolvers handle: `Update`, `User`, `Chat`, `TelegramClient`, `BotRequest`, `BotResponse`, `Throwable`, `Locale` (core-i18n), and all parameter annotations. Custom resolvers are ordered by `@Order`.
+The framework invokes `supportsParameter` for each parameter and delegates to the **first matching resolver**; the match is cached per `Parameter`. Built-in resolvers handle: `Update`, `User`, `Chat`, `Message`, `CallbackQuery`, `Contact`, `Location`, `InlineQuery`, `ChosenInlineQuery`, `ShippingQuery`, `PreCheckoutQuery`, `Poll`, `PollAnswer`, `ChatMemberUpdated`, `ChatJoinRequest`, `BusinessConnection`, `BusinessMessagesDeleted`, `BotDynamicCallbackData`, `BotMarkupContext`, `TelegramClient`, `BotRequest`, `BotResponse`, `Throwable`, `Locale` (core-i18n), and all parameter annotations. Custom resolvers are ordered by `@Order`.
+
+A parameter declared as `Optional<T>` is resolved against `T` and wrapped (`Optional.empty()` when no resolver matches or the value is `null`). A non-`Optional` parameter that no resolver supports fails the invocation with `IllegalStateException`. Custom resolvers can use `ParameterUtils.effectiveType(parameter)` (the `T` of `Optional<T>`) and `ParameterUtils.isOptional(parameter)` *(since 0.0.3)*.
 
 ```java
 @Component
@@ -1689,7 +1741,7 @@ public class CurrentUserResolver implements BotArgumentResolver {
 }
 ```
 
-See [Custom Argument Resolvers](advanced/custom-argument-resolvers) for more examples.
+See [Custom Argument Resolvers](./advanced/custom-argument-resolvers.md) for more examples.
 
 ---
 
@@ -1727,7 +1779,9 @@ public interface BotReturnTypeHandler {
 
 `BotReturnTypeHandlerFactory` collects all `BotReturnTypeHandler` beans and returns the **first** whose `supportsReturnType` returns `true`. Registration order matters — use `@Order` to control priority.
 
-See [Custom Return-Type Handlers](advanced/custom-return-handlers) for examples.
+**`BotReturnTypeHandlerAdapter`** *(since 0.0.7, same package)* — abstract convenience base class implementing `BotReturnTypeHandler`. It keeps `supportsElement` returning `false` and the method-aware `handleReturnType(request, response, value, method)` delegating to the three-argument one. Subclasses implement `supportsReturnType` and `handleReturnType(request, response, value)`.
+
+See [Custom Return-Type Handlers](./advanced/custom-return-handlers.md) for examples.
 
 ---
 
@@ -1742,9 +1796,25 @@ Three default actions ship in `core`:
 
 | Class | Condition | Order |
 |---|---|---|
-| `SendMessageReplyAction` | Not an alert, not `editMessage` or no callback query | 10 |
-| `EditMessageReplyAction` | `editMessage=true` and a callback query is present | 10 |
+| `SendMessageReplyAction` | Not (`callbackAlert` on a callback update) and not (`editMessage` on a callback update). Skipped with a warning when the update has no chat *(since 0.1.0)* | 10 |
+| `EditMessageReplyAction` | `editMessage=true`, a callback query is present and `callbackAlert=false` | 10 |
 | `AnswerCallbackQueryReplyAction` | `answerCallbackQuery=true` | 20 |
+
+*Since 0.1.0:* `callbackAlert` suppresses the message only on callback updates — on any other update the message is still sent — and a reply on an update without a chat (inline-mode callback, inline query) no longer fails, so the callback is still answered.
+
+The actions build their API calls with **`BotReplyMessageHelper`** (`core-api`, same package), a public static helper you can reuse in custom actions:
+
+```java
+static void addReply(BotResponse response, BotRequest request, String text, boolean editMessage,
+                     ReplyKeyboard keyboard, boolean removeMarkup,
+                     Optional<BotMarkupRegistry> markupRegistry, String markupId,
+                     Map<String, Object> markupParams, SendReplyOptions sendOptions)
+
+static void addCallbackAnswer(BotResponse response, BotRequest request, String text,
+                              boolean showAlert, String url, Integer cacheTime)
+```
+
+With `editMessage=true`, `addReply` queues an `EditMessageText` for the callback's message. *Since 0.1.0* it targets `inline_message_id` when the callback came from an inline-mode message, and copies `linkPreviewOptions` onto the edit.
 
 ```java
 public interface BotReplyAction {
@@ -1773,13 +1843,14 @@ public BotReplyAction pinMessageAction() {
 Intercepts handler method invocation after the dispatcher has selected a handler but before the method is called. Runs inside the inner invocation chain, distinct from the outer `BotFilter` pipeline.
 
 ```java
-public interface BotHandlerInvocationFilter {
+public interface BotHandlerInvocationFilter extends Comparable<BotHandlerInvocationFilter> {
 
     /** Lower value = runs earlier. Default: Integer.MAX_VALUE. */
     default int getOrder() { return Integer.MAX_VALUE; }
 
     /** Call chain.proceed(ctx) to continue; omit to short-circuit. */
-    void invoke(BotHandlerInvocationContext ctx, BotHandlerInvocationChain chain);
+    void invoke(BotHandlerInvocationContext ctx, BotHandlerInvocationChain chain)
+            throws InvocationTargetException, IllegalAccessException;
 }
 ```
 
@@ -1788,7 +1859,7 @@ public interface BotHandlerInvocationFilter {
 | Filter | Order constant | Purpose |
 |---|---|---|
 | `MethodInvocationFilter` | `METHOD_INVOCATION` (`0`) | Resolves arguments and invokes the controller method |
-| `MarkupApplicationFilter` | `MARKUP_APPLICATION` (`100`) | Applies `@BotReplyMarkup`/`@BotClearMarkup` to the return value |
+| `MarkupApplicationFilter` | `MARKUP_APPLICATION` (`100`) | Applies `@BotClearMarkup`/`@BotReplyMarkup`/`@BotParseMode` and the state-bound keyboard to the return value |
 | `ReturnTypeDispatchFilter` | `RETURN_TYPE_DISPATCH` (`200`) | Routes the return value to the matching `BotReturnTypeHandler` |
 | `ChatStateUpdateFilter` | `CHAT_STATE_UPDATE` (`300`) | Applies `@BotForwardChatState`/`@BotClearChatState` |
 
@@ -1796,6 +1867,10 @@ Invocation filters are sorted by `getOrder()` (lower runs first), so a bean that
 built-in filter keeps its position. Custom filters with a negative order run before the method is
 invoked (e.g. permission guards); values between the constants run at that stage; the default
 (`Integer.MAX_VALUE`) runs after all built-ins.
+
+:::caution Changed in 0.1.0
+Before 0.1.0 invocation filters ran in bean registration order — `getOrder()` was ignored — and the constants were `Integer.MIN_VALUE + n`. A filter that uses the `BotHandlerInvocationFilterOrder` constants keeps its relative position; a filter returning a hard-coded number must be re-checked against the new values.
+:::
 
 ---
 
@@ -1826,7 +1901,9 @@ public BotChatStateService redisChatStateService(StringRedisTemplate redis) {
 }
 ```
 
-See [Chat State Backends](advanced/chat-state-backends) for examples.
+With `micrometer-core` and a `MeterRegistry` bean present, the in-memory service records the counters `easygram.chatstate.get` (tag `result=hit|miss`), `easygram.chatstate.set` and `easygram.chatstate.clear`.
+
+See [Chat State Backends](./advanced/chat-state-backends.md) for examples.
 
 ---
 
@@ -1834,7 +1911,9 @@ See [Chat State Backends](advanced/chat-state-backends) for examples.
 
 **Package:** `uz.osoncode.easygram.messaging`
 
-SPI for publishing raw Telegram updates to a message broker. Implement and register as a `@Bean` to integrate with any broker. Ready-made implementations are provided by `messaging-kafka` and `messaging-rabbit`.
+SPI for publishing raw Telegram updates to a message broker. Implement and register as a `@Bean` to integrate with any broker. The `messaging-api` module ships two ready-made implementations, `KafkaBotUpdatePublisher` and `RabbitBotUpdatePublisher`, activated by `easygram.messaging.producer.type=KAFKA` or `RABBIT` (each needs its broker client on the classpath). Both send the update serialized as a JSON string.
+
+The `BotUpdatePublishingFilter` (order `BotFilterOrder.PUBLISHING`) calls the publisher. It is registered only when a `BotUpdatePublisher` bean exists and `easygram.update.transport` is not a consumer transport (`KAFKA_CONSUMER`, `RABBIT_CONSUMER`).
 
 ```java
 public interface BotUpdatePublisher {
@@ -1861,6 +1940,7 @@ public class MyCustomPublisher implements BotUpdatePublisher {
 Contributes additional match conditions to every handler at startup. Register as a `@Bean`. Useful for permission annotations, feature flags, or other cross-cutting routing concerns.
 
 ```java
+@FunctionalInterface
 public interface BotHandlerConditionContributor {
     List<BotHandlerCondition> contribute(Method method, Object bean);
 }
@@ -1987,7 +2067,7 @@ BotHandlerCondition adminOnly =
 
 **Package:** `uz.osoncode.easygram.core.handler.inlinequery`
 
-Strategy for matching `@BotInlineQuery` annotation values against an incoming inline-query update. The default implementation does exact-text comparison. With `core-i18n` on the classpath, a locale-aware implementation is registered that treats values as message-bundle keys.
+Strategy for matching `@BotInlineQuery` annotation values against an incoming inline-query update. The default implementation does exact-text comparison. When i18n is enabled (`core-i18n` plus `easygram.i18n.enabled=true`), a locale-aware implementation is registered that treats values as message-bundle keys.
 
 ```java
 @FunctionalInterface
@@ -2018,7 +2098,7 @@ public BotInlineQueryMatcher caseInsensitiveMatcher() {
 
 **Package:** `uz.osoncode.easygram.core.handler.message.replybutton`
 
-Strategy for matching `@BotReplyButton` annotation values against an incoming message text. The default implementation does exact-text comparison. With `core-i18n`, values are resolved as message-bundle keys per user locale.
+Strategy for matching `@BotReplyButton` annotation values against an incoming message text. The default implementation does exact-text comparison. When i18n is enabled, values are resolved as message-bundle keys per user locale.
 
 ```java
 @FunctionalInterface
@@ -2058,6 +2138,9 @@ public interface BotMarkupRegistry {
     /** Resolve the keyboard for id using the given request context (may be null for static markups). */
     ReplyKeyboard resolve(String id, BotRequest request);
 
+    /** Null-safe variant of resolve (since 0.0.7). */
+    default Optional<ReplyKeyboard> resolveOptional(String id, BotRequest request) { ... }
+
     /** Returns true if an ID is registered. */
     boolean contains(String id);
 
@@ -2078,23 +2161,29 @@ public interface BotMarkupRegistry {
 Marker interface implemented by all reply types that support carrying markup: `PlainReply` and `LocalizedReply`. Enables the framework to apply markup to any return type uniformly.
 
 **Markup resolution precedence:**
-1. `isRemoveMarkup()` — sends `ReplyKeyboardRemove`; overrides everything (triggered by `@BotClearMarkup`)
-2. `getKeyboard()` non-null — attached directly, no registry lookup
-3. `getMarkupId()` non-null — registry lookup, optionally with `getMarkupParams()` forwarded via `BotMarkupContext`
-4. `@BotReplyMarkup` annotation — fallback; only applied when neither keyboard nor markup ID is set
+1. `@BotClearMarkup` on the method — sends `ReplyKeyboardRemove`; overrides everything
+2. `isRemoveMarkup()` set by the handler (`.removeMarkup()`) — overrides every fallback below *(since 0.1.0; before, `@BotReplyMarkup` or a state keyboard could replace it)*
+3. `getKeyboard()` non-null — attached directly, no registry lookup
+4. `getMarkupId()` non-null — registry lookup, optionally with `getMarkupParams()` forwarded via `BotMarkupContext`
+5. `@BotReplyMarkup` annotation — fallback; only applied when neither keyboard nor markup ID is set
+6. State-bound keyboard (`@BotMarkup` + `@BotChatState`) for the forwarded or current chat state — last fallback; not applied with `@BotClearChatState`, and in edit-message replies only if it is an `InlineKeyboardMarkup`
+
+`@BotParseMode` is applied after markup resolution and replaces any parse mode set on the return value.
 
 ```java
 public interface MarkupAware {
     String getMarkupId();
-    Map<String, Object> getMarkupParams();
-    ReplyKeyboard getKeyboard();
+    default Map<String, Object> getMarkupParams() { return null; }
+    default ReplyKeyboard getKeyboard() { return null; }
     boolean isRemoveMarkup();
-    boolean isEditMessage();          // true = edit callback-query message (since 0.0.2)
+    default boolean isEditMessage() { return false; }   // true = edit callback-query message (since 0.0.2)
+    default String getParseMode() { return null; }      // since 0.0.6
 
     MarkupAware withMarkup(String markupId);
     MarkupAware withMarkup(String markupId, Map<String, Object> params);
     MarkupAware withKeyboard(ReplyKeyboard keyboard);
     MarkupAware removeMarkup();
+    default MarkupAware withParseMode(String parseMode) { return this; }  // since 0.0.6
 }
 ```
 
@@ -2102,13 +2191,15 @@ public interface MarkupAware {
 
 ## i18n Services *(core-i18n)*
 
-All i18n services live in `uz.osoncode.easygram.core.i18n` and are auto-configured by `BotI18nAutoConfiguration` when `core-i18n` is on the classpath. All are `@ConditionalOnMissingBean` — override any with your own `@Bean`.
+All i18n services live in `uz.osoncode.easygram.core.i18n` and are auto-configured by `BotI18nAutoConfiguration` when `core-i18n` is on the classpath **and** `easygram.i18n.enabled=true` (default `false`). All are `@ConditionalOnMissingBean` — override any with your own `@Bean`.
+
+The auto-configuration also registers `BotLocaleSetterFilter` (order `Integer.MIN_VALUE + 100`), which puts the resolved locale into Spring's `LocaleContextHolder` for the rest of the chain, and a `Locale` argument resolver for handler parameters.
 
 ---
 
 ### BotLocaleResolver
 
-Resolves the `Locale` for a given `BotRequest`. The default implementation uses the `language_code` field from the Telegram `User` object.
+Resolves the `Locale` for a given `BotRequest`. The default implementation (`UserLanguageCodeLocaleResolver`) uses the `language_code` field from the Telegram `User` object and falls back to `easygram.i18n.default-locale`.
 
 ```java
 public interface BotLocaleResolver {
@@ -2128,10 +2219,10 @@ public BotLocaleResolver dbLocaleResolver(UserRepository users) {
 
 ### BotMessageSource
 
-Locale-aware wrapper around Spring's `MessageSource`. Inject wherever you need to look up i18n messages outside of a handler return type.
+Locale-aware wrapper around Spring's `MessageSource` (a concrete class, not an interface). Inject wherever you need to look up i18n messages outside of a handler return type. When a key is missing, `getMessage` logs a warning and returns the key itself.
 
 ```java
-public interface BotMessageSource {
+public class BotMessageSource {
 
     String getMessage(String code, BotRequest request, Object... args);
     String getMessage(String code, Locale locale, Object... args);
@@ -2174,12 +2265,12 @@ BotKeyboardFactory.InlineKeyboardBuilder builder = factory.inline(request);
 // Or: factory.inline(locale)
 
 builder
-    .row("btn.yes", "cb_yes", "btn.no", "cb_no") // alternating (messageKey, callbackData) pairs
+    .row("btn.yes", "btn.no") // each code is the label key AND the callbackData
     .row(myCustomButton)
     .build(); // → InlineKeyboardMarkup
 ```
 
-`.row(String... textAndCallbackPairs)` — pairs are interleaved: `(messageKey₁, callbackData₁, messageKey₂, callbackData₂, …)`.
+`.row(String... buttonCodes)` — one button per code: the label is resolved from the message bundle and the same code is sent as `callbackData` (since 0.0.6; earlier versions took alternating key/callback pairs). To use a different callback value, build the button with `inlineButton(code, callbackData, request)` and pass it to `.row(InlineKeyboardButton...)`.
 
 #### Reply keyboard builder
 
@@ -2211,16 +2302,23 @@ InlineKeyboardButton dynBtn = factory.dynamicInlineButton(
     "btn.buy",
     BotDynamicCallbackData.builder().type("product_buy").put("id", productId).build(),
     locale);
+
+// Assemble pre-built buttons without a builder
+InlineKeyboardMarkup markup = factory.inlineMarkup(
+    factory.inlineRow(btn, dynBtn));
 ```
+
+`dynamicInlineButton(...)` and `dynamicRow(...)` throw `IllegalStateException` when no `BotDynamicCallbackQueryService` bean exists.
 
 #### InlineKeyboardBuilder — dynamic rows
 
 ```java
 // Dynamic row — stores payloads, generates UUID keys automatically (since 0.0.4)
 keyboardFactory.inline(request)
-    .dynamicRow(
-        "btn.buy",   BotDynamicCallbackData.builder().type("buy").put("id", 1L).build(),
-        "btn.view",  BotDynamicCallbackData.builder().type("view").put("id", 1L).build()
+    .dynamicRow("btn.buy", BotDynamicCallbackData.builder().type("buy").put("id", 1L).build())  // one button
+    .dynamicRow(                                                                               // several buttons
+        BotKeyboardFactory.entry("btn.buy",  BotDynamicCallbackData.builder().type("buy").put("id", 1L).build()),
+        BotKeyboardFactory.entry("btn.view", BotDynamicCallbackData.builder().type("view").put("id", 1L).build())
     )
     .build();
 ```
@@ -2245,7 +2343,7 @@ public class LocalizedMarkups {
     @BotMarkup("confirm_kb")
     public ReplyKeyboard confirmKeyboard(BotRequest request) {
         return keyboardFactory.inline(request)
-                .row("btn.yes", "confirm_yes", "btn.no", "confirm_no")
+                .row("confirm.yes", "confirm.no")   // callbackData = "confirm.yes" / "confirm.no"
                 .build();
     }
 }
@@ -2255,7 +2353,7 @@ public class LocalizedMarkups {
 
 ## Provider Interfaces
 
-All provider interfaces are in `uz.osoncode.easygram.core.provider` and are `@FunctionalInterface`. Register a Spring `@Bean` of any provider type to replace the default implementation.
+All provider interfaces are `@FunctionalInterface`s. The core providers live in `uz.osoncode.easygram.core.provider` (`core-api`); the long-polling and broker providers live in their own modules, noted per section. Register a Spring `@Bean` of any provider type to replace the default implementation.
 
 ---
 
@@ -2286,7 +2384,9 @@ public EasygramTelegramClientProvider easygramTelegramClientProvider() {
 
 ### EasygramOkHttpClientProvider
 
-Supplies the `OkHttpClient` for all outbound Telegram API calls. Override to configure timeouts, interceptors, TLS, or a proxy.
+Supplies the `OkHttpClient` for all outbound Telegram API calls. Override to configure timeouts, interceptors, TLS, or a proxy. The default is a plain `new OkHttpClient()`.
+
+*Since 0.1.0* the long-polling transport checks the client's read and call timeouts: if either is shorter than the `getUpdates` poll timeout (`easygram.update.long-polling.timeout-seconds` by default) + 15 s, it polls with a derived client (same connection pool and interceptors) whose timeout is long enough. A timeout of `0` (no timeout) is left alone.
 
 ```java
 @FunctionalInterface
@@ -2370,11 +2470,14 @@ public interface EasygramTelegramUrlProvider {
 ```java
 @Bean
 public EasygramTelegramUrlProvider easygramTelegramUrlProvider() {
-    return () -> new TelegramUrl("https://my-local-bot-api.example.com/");
+    TelegramUrl url = TelegramUrl.builder()
+            .schema("http").host("localhost").port(8081).testServer(false)
+            .build();
+    return () -> url;
 }
 ```
 
-When no custom bean is present, defaults to `TelegramUrl.DEFAULT_URL`.
+When no custom bean is present, the default provider builds the URL from the [`easygram.telegram-url.*`](#telegram-api-url) properties if `easygram.telegram-url.host` is set, and otherwise returns `TelegramUrl.DEFAULT_URL`.
 
 ---
 
@@ -2383,12 +2486,12 @@ When no custom bean is present, defaults to `TelegramUrl.DEFAULT_URL`.
 **Package:** `uz.osoncode.easygram.messaging.kafka.provider`
 **Module:** `messaging-api`
 
-Supplies the `ProducerFactory<Object, Object>` used to create Kafka producers when publishing updates. Override to customise serializers, SSL, interceptors, or other producer properties. *(Since 0.0.6)*
+Supplies the `ProducerFactory<String, String>` used to create Kafka producers when publishing updates. Override to customise SSL, interceptors, or other producer properties. The publisher sends the update ID as key and the update JSON as a `String` value, so keep `StringSerializer` for both. *(Since 0.0.6)*
 
 ```java
 @FunctionalInterface
 public interface EasygramKafkaProducerFactoryProvider {
-    ProducerFactory<Object, Object> provide();
+    ProducerFactory<String, String> provide();
 }
 ```
 
@@ -2399,13 +2502,29 @@ public EasygramKafkaProducerFactoryProvider easygramKafkaProducerFactoryProvider
         Map<String, Object> props = new HashMap<>();
         props.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, "localhost:9092");
         props.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class);
-        props.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, JsonSerializer.class);
+        props.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, StringSerializer.class);
         return new DefaultKafkaProducerFactory<>(props);
     };
 }
 ```
 
-Registered with `@ConditionalOnMissingBean` — the default uses properties from `easygram.kafka.*`.
+Registered with `@ConditionalOnMissingBean` — the default wraps Spring Boot's auto-configured `ProducerFactory` (configured with `spring.kafka.*`). The topic comes from `easygram.messaging.kafka.topic`.
+
+---
+
+### EasygramKafkaTemplateProvider
+
+**Package:** `uz.osoncode.easygram.messaging.kafka.provider`
+**Module:** `messaging-api`
+
+Supplies the `KafkaTemplate` that `KafkaBotUpdatePublisher` sends with. The default builds one `KafkaTemplate` from `EasygramKafkaProducerFactoryProvider`.
+
+```java
+@FunctionalInterface
+public interface EasygramKafkaTemplateProvider {
+    KafkaTemplate<String, String> provide();
+}
+```
 
 ---
 
@@ -2414,7 +2533,7 @@ Registered with `@ConditionalOnMissingBean` — the default uses properties from
 **Package:** `uz.osoncode.easygram.messaging.kafka.provider`
 **Module:** `messaging-api`
 
-Supplies the `ConsumerFactory<Object, Object>` used when creating the programmatic Kafka listener container. Override to customise deserializers, group ID, SSL, or other consumer properties. *(Since 0.0.6)*
+Supplies the `ConsumerFactory<Object, Object>` used when creating the programmatic Kafka listener container. Override to customise SSL or other consumer properties. The listener reads each record value with `toString()` and parses it as JSON, so the value deserializer must yield the JSON text (use `StringDeserializer`). The group ID is set on the container from `easygram.messaging.kafka.group-id`. *(Since 0.0.6)*
 
 ```java
 @FunctionalInterface
@@ -2431,13 +2550,13 @@ public EasygramKafkaConsumerFactoryProvider easygramKafkaConsumerFactoryProvider
         props.put(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, "localhost:9092");
         props.put(ConsumerConfig.GROUP_ID_CONFIG, "my-bot-group");
         props.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class);
-        props.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, JsonDeserializer.class);
+        props.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class);
         return new DefaultKafkaConsumerFactory<>(props);
     };
 }
 ```
 
-Registered with `@ConditionalOnMissingBean` — the default uses properties from `easygram.kafka.*`.
+Registered with `@ConditionalOnMissingBean` — the default wraps Spring Boot's auto-configured `ConsumerFactory` (configured with `spring.kafka.*`). The topic and group ID come from `easygram.messaging.kafka.*`.
 
 ---
 
@@ -2469,7 +2588,38 @@ public EasygramRabbitConnectionFactoryProvider easygramRabbitConnectionFactoryPr
 }
 ```
 
-Registered with `@ConditionalOnMissingBean` — the default uses properties from `easygram.rabbit.*`.
+Registered with `@ConditionalOnMissingBean` — the default wraps Spring Boot's auto-configured `ConnectionFactory` (configured with `spring.rabbitmq.*`). Exchange, queue and routing key come from `easygram.messaging.rabbit.*`.
+
+---
+
+### EasygramRabbitTemplateProvider
+
+**Package:** `uz.osoncode.easygram.messaging.rabbit.provider`
+**Module:** `messaging-api`
+
+Supplies the `RabbitTemplate` that `RabbitBotUpdatePublisher` sends with. The default builds one `RabbitTemplate` from `EasygramRabbitConnectionFactoryProvider`.
+
+```java
+@FunctionalInterface
+public interface EasygramRabbitTemplateProvider {
+    RabbitTemplate provide();
+}
+```
+
+---
+
+### Long-polling providers
+
+**Package:** `uz.osoncode.easygram.longpolling.provider`
+**Module:** `longpolling`
+
+Used only when `easygram.update.transport=LONG_POLLING`. Each is registered with `@ConditionalOnMissingBean`.
+
+| Provider | Signature | Default |
+|---|---|---|
+| `EasygramGetUpdatesGeneratorProvider` | `Function<Integer, GetUpdates> provide()` — maps the last update ID to the next `GetUpdates` request | `offset + 1`, `limit` and `timeout` from `easygram.update.long-polling.*`. A custom provider bypasses those properties |
+| `EasygramBackOffProvider` | `BackOff provide()` (telegrambots long-polling `BackOff`) | `ExponentialBackOff` |
+| `EasygramScheduledExecutorServiceProvider` | `ScheduledExecutorService provide()` — runs the polling loop | Single-threaded scheduled executor |
 
 ---
 
@@ -2503,6 +2653,44 @@ Two sub-interfaces partition resolvers into two registries:
 | `BotMetaDataDefaultResolver<T>` | Default/fallback resolvers — consulted only when no specific resolver matches (e.g. `@BotDefaultCommand`) |
 
 Implement and register as a `@Bean` to support custom routing annotations.
+
+---
+
+### BotMethodHandlerFactory
+
+**Package:** `uz.osoncode.easygram.core.handler`
+**Module:** `core`
+
+Factory that turns each annotated controller method into a `BotMethodHandler` at startup. The default, `DefaultBotMethodHandlerFactory`, builds the match conditions (annotation, chat state, `BotHandlerConditionContributor`s) and wires the invocation filters sorted by `getOrder()`. Declare your own bean to change handler construction.
+
+```java
+public interface BotMethodHandlerFactory {
+    <T extends Annotation> BotMethodHandler create(
+            Method method,
+            Object bean,
+            BotMetaDataResolver<T> resolver,
+            BotChatState effectiveChatState,   // method-level, else class-level, else null
+            int order,
+            boolean hasChatStateRestriction);
+}
+```
+
+*Since 0.1.0* `BotMethodHandler` has a 7-argument constructor with a trailing `boolean catchAll`. The default factory sets it for `@BotDefaultHandler` and for any routing annotation whose `String[] value()` is empty (e.g. `@BotCommand()`, `@BotText()`, `@BotCallbackQuery()`, `@BotInlineQuery()`), so specific mappings sort before catch-all ones at equal order. The 6-argument constructor remains and passes `false`.
+
+---
+
+### BotMarkupFactory
+
+**Package:** `uz.osoncode.easygram.core.markup`
+**Module:** `core`
+
+Turns each `@BotMarkup` method into the `Function<BotRequest, ReplyKeyboard>` stored in `BotMarkupRegistry`. The default, `DefaultBotMarkupFactory`, resolves the method's parameters with the regular argument resolvers. Declare your own bean to change how markup methods are invoked.
+
+```java
+public interface BotMarkupFactory {
+    Function<BotRequest, ReplyKeyboard> create(Object bean, Method method);
+}
+```
 
 ---
 
@@ -2572,10 +2760,15 @@ public class MyComponent {
 
 Enumerates the supported update-delivery transports. Set via `easygram.update.transport`.
 
-| Constant | Description |
-|---|---|
-| `LONG_POLLING` | Bot repeatedly calls `getUpdates` (default — omit `update` block entirely) |
-| `WEBHOOK` | Telegram pushes updates to an HTTPS endpoint |
+| Constant | Since | Description |
+|---|---|---|
+| `LONG_POLLING` | 0.0.1 | Bot repeatedly calls `getUpdates` (default — omit `update` block entirely) |
+| `WEBHOOK` | 0.0.1 | Telegram pushes updates to an HTTPS endpoint |
+| `KAFKA_CONSUMER` | 0.0.7 | Updates are consumed from a Kafka topic that a producer bot publishes to (`easygram.messaging.kafka.*`) |
+| `RABBIT_CONSUMER` | 0.0.7 | Updates are consumed from a RabbitMQ queue that a producer bot publishes to (`easygram.messaging.rabbit.*`) |
+| `NONE` | 0.0.7 | No transport is started; the application feeds updates itself (custom source, test harness) |
+
+Publishing to a broker (`easygram.messaging.producer.type`) is independent of this setting.
 
 ---
 
@@ -2583,13 +2776,15 @@ Enumerates the supported update-delivery transports. Set via `easygram.update.tr
 
 ## Observability *(core-observability)*
 
-Auto-configured when `core-observability` is on the classpath via `BotActuatorAutoConfiguration` and `ObservabilityAutoConfiguration`.
+Auto-configured when `core-observability` is on the classpath via `BotActuatorAutoConfiguration` (needs Spring Boot Actuator and a `Bot` bean) and `ObservabilityAutoConfiguration` (needs an `ObservationRegistry` bean).
 
 | Component | Description |
 |---|---|
-| `BotHealthIndicator` | Spring Boot actuator health check — reports `UP`/`DOWN` based on bot connectivity |
-| `BotInfoContributor` | Actuator `/info` endpoint — exposes bot username, id, and active transport type |
-| `BotObservabilityFilter` | `BotFilter` at `BotFilterOrder.OBSERVATION` — wraps every update in a Micrometer observation span; emits `easygram.update` timing metric and, since 0.0.7, the `easygram.handler.errors` counter (tagged with the `exception` class name). `MeterRegistry` is optional since 0.0.7 — module starts gracefully without Micrometer. |
+| `BotHealthIndicator` | Actuator health contributor — `UNKNOWN` (with a `reason`) until the bot's `getMe` metadata is loaded, then `UP` with `id`, `username`, `firstName` and `transport` details. It reports startup state, not live connectivity |
+| `BotInfoContributor` | Actuator `/info` endpoint — adds an `easygram` section with the bot's `id`, `username`, `firstName` and active `transport` |
+| `BotObservabilityFilter` | `BotFilter` at `BotFilterOrder.OBSERVATION` — wraps every update in a Micrometer observation named `easygram.update` (low-cardinality tags `update.type`, `transport.type`; high-cardinality `user.id`, `chat.id`) and, since 0.0.7, increments the `easygram.handler.errors` counter (tag `exception` = exception class simple name) when a `MeterRegistry` bean exists. *Since 0.1.0* the observation is the current one while the rest of the chain runs, so handler code, the Telegram client and broker publishers create child spans and logs carry its trace ID. |
+
+*Since 0.1.0* the health indicator and info contributor are actually registered: `BotActuatorAutoConfiguration` now runs after the transport auto-configurations that define the `Bot` bean. In earlier versions its `Bot` condition was evaluated too early and neither bean appeared.
 
 All three beans are `@ConditionalOnMissingBean` — replace any with a custom `@Bean`.
 
@@ -2608,7 +2803,9 @@ All three beans are `@ConditionalOnMissingBean` — replace any with a custom `@
 | `PUBLISHING` | `MIN_VALUE + 1000` | Forwards update to message broker (messaging-api) |
 | *(custom default)* | `MAX_VALUE` | Default for user-defined filters — runs last |
 
-Custom filters that need to run **after** context is set but **before** the handler should use a value between `API_SENDER` and `PUBLISHING` (e.g. `0` or `100`).
+`core-i18n` adds `BotLocaleSetterFilter` at `Integer.MIN_VALUE + 100` (no constant), between `API_SENDER` and `PUBLISHING`.
+
+Custom filters that need to run **after** the context is set and the sender is wrapped but **before** the handler can use any value above `API_SENDER` — for example `0`, `100`, or the default `Integer.MAX_VALUE`. Choose a value below `PUBLISHING` only if the filter must also run before broker publishing (a `forward-only` publisher stops the chain there).
 
 ---
 
@@ -2625,6 +2822,8 @@ Custom filters that need to run **after** context is set but **before** the hand
 
 Use a negative order to run before the handler method, a value between two constants to run
 at that stage, or keep the default `Integer.MAX_VALUE` to run after all built-ins.
+
+These values apply since 0.1.0; earlier versions used `Integer.MIN_VALUE` + 0…3 and ignored `getOrder()` (see [BotHandlerInvocationFilter](#bothandlerinvocationfilter)).
 
 ---
 
@@ -2643,12 +2842,35 @@ easygram:
 easygram:
   update:
     transport: LONG_POLLING   # Default — omit block entirely for long-polling
-                              # Options: LONG_POLLING | WEBHOOK
+                              # Options: LONG_POLLING | WEBHOOK | KAFKA_CONSUMER | RABBIT_CONSUMER | NONE
+```
+
+`KAFKA_CONSUMER`, `RABBIT_CONSUMER` and `NONE` exist since 0.0.7 — see [BotTransportType](#bottransporttype).
+
+### Telegram API URL
+
+*(Since 0.0.6)* Optional. Used by the default `EasygramTelegramUrlProvider` only when `host` is set; otherwise the public Bot API URL (`TelegramUrl.DEFAULT_URL`) is used. A custom `EasygramTelegramUrlProvider` bean ignores these properties.
+
+```yaml
+easygram:
+  telegram-url:
+    schema: http        # e.g. a local Bot API server
+    host: localhost
+    port: 8081
+    test-server: false  # true = Telegram test environment
 ```
 
 ### Long-Polling
 
-Long-polling has no additional configurable properties. The polling behaviour (timeout, batch size, back-off) is handled internally by the telegrambots library.
+*(Since 0.0.7)* Used by the default `EasygramGetUpdatesGeneratorProvider`; a custom provider bean bypasses them. Back-off between failed polls is handled by `EasygramBackOffProvider`.
+
+```yaml
+easygram:
+  update:
+    long-polling:
+      limit: 100           # updates per getUpdates call, 1–100 (default 100)
+      timeout-seconds: 50  # long-poll timeout in seconds, >= 0 (default 50)
+```
 
 ### Webhook
 
@@ -2657,58 +2879,65 @@ easygram:
   update:
     transport: WEBHOOK
     webhook:
-      url: https://my-bot.example.com/webhook # Required — publicly reachable HTTPS URL
+      url: https://my-bot.example.com/webhook # Required — publicly reachable URL; must start with https://
       path: /webhook                           # Local handler path (default: /webhook)
       secret-token: ${WEBHOOK_SECRET}          # Recommended — validates Telegram requests
       require-secret-token: false              # true → fail fast at startup if secret-token is blank (since 0.0.7)
-      max-body-bytes: 0                        # 0 = unlimited; e.g. 1048576 for 1 MB limit → HTTP 413 (since 0.0.7)
-      max-connections: 40
+      max-body-bytes: 1048576                  # default 1 MB; larger bodies → HTTP 413 (since 0.0.7). 0 does NOT disable the limit
+      max-connections: 40                      # 1–100 (default 40)
       drop-pending-updates: false
       unregister-on-shutdown: false
 ```
+
+Request handling (since 0.1.0): the secret token is checked (constant-time) before the body is read — a missing or wrong `X-Telegram-Bot-Api-Secret-Token` header gets 401. The size limit is enforced from `Content-Length` and while streaming, so an oversized body is rejected with 413 without being buffered. A blank `secret-token` (e.g. an unset environment variable) is treated as not configured and is no longer sent to `setWebhook`. Malformed JSON is answered with 200 (Telegram does not retry); an exception during processing is answered with 500 (Telegram retries).
 
 ### Broker Publishing
 
 ```yaml
 easygram:
   messaging:
-    type: PRODUCER            # Required: PRODUCER or CONSUMER
-    forward-only: false       # true = publish to broker only, skip local handler dispatch
+    forward-only: false          # true = publish to broker only, skip local handler dispatch
+    fail-on-publish-error: false # true = rethrow publish failures to the transport (since 0.0.7)
     producer:
-      type: KAFKA             # KAFKA | RABBIT
+      type: KAFKA                # KAFKA | RABBIT — activates the ready-made publisher
     kafka:
-      topic: easygram-updates
-      create-if-absent: true
-      partitions: 1
-      replication-factor: 1
+      topic: easygram-updates    # default
+      create-if-absent: true     # create the topic at startup (default true)
+      partitions: 1              # >= 1 (default 1)
+      replication-factor: 1      # >= 1 (default 1)
     rabbit:
-      exchange: easygram-exchange
-      routing-key: easygram.updates
-      queue: easygram-updates
-      create-if-absent: true
+      exchange: easygram-exchange   # default
+      routing-key: easygram.updates # default
+      queue: easygram-updates       # default
+      create-if-absent: true        # declare exchange, queue and binding (default true)
 ```
+
+Broker connection settings come from Spring Boot (`spring.kafka.*`, `spring.rabbitmq.*`). There is no `easygram.messaging.type` property: publishing is switched on by `producer.type` (or by your own `BotUpdatePublisher` bean), and consuming by `easygram.update.transport`.
 
 ### Broker Consumer
 
 ```yaml
 easygram:
+  update:
+    transport: KAFKA_CONSUMER   # or RABBIT_CONSUMER (since 0.0.7)
   messaging:
-    type: CONSUMER            # Required: PRODUCER or CONSUMER
-    consumer:
-      type: KAFKA             # KAFKA | RABBIT
     kafka:
       topic: easygram-updates
       group-id: my-bot-consumer   # consumer group ID (default: easygram-bot)
     rabbit:
       exchange: easygram-exchange
       queue: easygram-updates
+      routing-key: easygram.updates
 ```
+
+A consumer never republishes: `BotUpdatePublishingFilter` is not registered for consumer transports. *Since 0.1.0* a RabbitMQ message that fails processing is rejected without requeue (dead-lettered if the queue has a dead-letter exchange) instead of being redelivered in a loop.
 
 ### i18n *(core-i18n)*
 
 ```yaml
 easygram:
   i18n:
+    enabled: true      # Required to activate core-i18n (default false; since 0.0.6)
     default-locale: en # Fallback locale when user language_code is absent
 
 spring:
