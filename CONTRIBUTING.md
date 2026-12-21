@@ -8,6 +8,7 @@ Thank you for your interest in contributing! This guide covers everything you ne
 - [Prerequisites](#prerequisites)
 - [Getting the Code](#getting-the-code)
 - [Building the Project](#building-the-project)
+- [End-to-end Tests](#end-to-end-tests)
 - [Project Structure](#project-structure)
 - [Running the Samples](#running-the-samples)
 - [Code Style](#code-style)
@@ -62,6 +63,20 @@ mvn install -pl core-api -am
 ```
 
 No GPG key is needed: signing and Maven Central publishing only run in the `release` profile.
+
+---
+
+## End-to-end Tests
+
+`e2e/` runs every sample bot in Docker against a mock Telegram Bot API, with real Kafka, RabbitMQ
+and Tempo (requires Docker with Compose v2 and Python 3):
+
+```bash
+e2e/run.sh            # build, start, run all scenarios, tear down
+e2e/run.sh --keep     # leave the containers running afterwards
+```
+
+See [e2e/README.md](e2e/README.md).
 
 ---
 
@@ -146,6 +161,7 @@ mvn spring-boot:run
 3. **Build and verify:**
    ```bash
    mvn install
+   e2e/run.sh   # optional — end-to-end suite in Docker
    ```
 
 4. **Commit** following the [conventions below](#commit-message-conventions)
