@@ -302,24 +302,24 @@ docker compose build
 docker compose --profile production up doc-prod
 ```
 
-### GitHub Pages
+### GitHub Pages (how the site is published)
 
-The site is configured for `https://easygram.osoncode.uz` (`url`) with `baseUrl: '/'`. To
-publish it on GitHub Pages instead, update `docusaurus.config.js`:
-```javascript
-url: 'https://oson-code.github.io',
-baseUrl: '/easygram/',
-organizationName: 'oson-code',
-projectName: 'easygram',
-```
+[`.github/workflows/docs.yml`](../.github/workflows/docs.yml) builds the site for every pull
+request that changes `docs/` (the build fails on any broken internal link) and, on `main`,
+publishes it to GitHub Pages, served at `https://easygram.osoncode.uz`. Nothing is deployed by
+hand; to republish without a change, run the workflow (Actions → Docs → Run workflow).
 
-Then:
-```bash
-# With Node.js locally:
-npm run deploy
+One-time repository setup (needs admin rights):
 
-# Or with Docker — build first, then push to gh-pages branch manually
-```
+1. Settings → Pages → Build and deployment → Source: **GitHub Actions**.
+2. Settings → Pages → Custom domain: `easygram.osoncode.uz`; tick **Enforce HTTPS** once GitHub
+   has issued the certificate.
+3. DNS (Cloudflare): `easygram` is a `CNAME` record for `oson-code.github.io`, **DNS only** (not
+   proxied), so GitHub can issue the certificate.
+
+Because of the custom domain the site lives at the root: `url` is
+`https://easygram.osoncode.uz` and `baseUrl` is `'/'`. Without a custom domain it would be
+`url: 'https://oson-code.github.io'` with `baseUrl: '/easygram/'`.
 
 ---
 
