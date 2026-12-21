@@ -140,4 +140,21 @@ class PlainReplyTest {
         PlainReply reply = PlainReply.builder().text("x").markupParams(params).build();
         assertThat(reply.getMarkupParams()).isEqualTo(params);
     }
+
+    // ── builder: markupId() must not discard earlier settings ─────────────────
+
+    @Test
+    void builder_markupIdAfterParams_keepsParams() {
+        Map<String, Object> params = Map.of("page", 2);
+        PlainReply reply = PlainReply.builder().text("x").markupParams(params).markupId("list").build();
+        assertThat(reply.getMarkupId()).isEqualTo("list");
+        assertThat(reply.getMarkupParams()).isEqualTo(params);
+    }
+
+    @Test
+    void builder_markupIdAfterKeyboard_keepsKeyboard() {
+        ReplyKeyboard keyboard = new org.telegram.telegrambots.meta.api.objects.replykeyboard.ReplyKeyboardRemove(true);
+        PlainReply reply = PlainReply.builder().text("x").keyboard(keyboard).markupId("list").build();
+        assertThat(reply.getKeyboard()).isSameAs(keyboard);
+    }
 }

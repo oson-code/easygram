@@ -151,7 +151,13 @@ public final class PlainReply implements MarkupAware {
          * @return this builder
          */
         public Builder markupId(String markupId) {
-            options = options.withMarkupId(markupId);
+            // Only the id changes: markupParams / keyboard set earlier on this builder are kept
+            // (ReplyOptions.withMarkupId would reset them, which made the result call-order dependent).
+            options = new ReplyOptions(markupId, options.markupParams(), options.keyboard(),
+                    options.removeMarkup(), options.editMessage(), options.answerCallbackQuery(),
+                    options.callbackAlert(), options.callbackUrl(), options.callbackCacheTime(),
+                    options.parseMode(), options.disableNotification(), options.protectContent(),
+                    options.messageThreadId(), options.replyParameters(), options.linkPreviewOptions());
             return this;
         }
 
