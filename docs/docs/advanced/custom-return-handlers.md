@@ -14,39 +14,55 @@ return type without modifying framework code.
 ## The BotReturnTypeHandler Interface
 
 ```java
+package uz.osoncode.easygram.core.returntypehandler;
+
 public interface BotReturnTypeHandler {
 
     /**
-     * Called once at startup — return true to claim this method's return type.
+     * Called on every dispatch with the handler method — return true to claim it.
      * Matched against the declared return type of the handler method.
      */
     boolean supportsReturnType(Method method);
 
     /**
-     * Called at runtime when dispatching individual elements inside a
-     * Collection<Object>. Return true if this handler can process the element.
+     * Called at runtime with a single value: for elements of a mixed Collection<Object>,
+     * and to select the handler for a PlainReply / LocalizedReply return value.
      */
-    default boolean supportsElement(Object returnValue) {
+    default boolean supportsElement(Object element) {
         return false;
     }
 
     /** Main dispatch entry point. */
-    void handleReturnType(BotRequest request, BotResponse response, Object returnValue);
+    void handleReturnType(BotRequest botRequest, BotResponse botResponse, Object returnValue);
+
+    /**
+     * Called by the framework for a handler method's return value; override it to read
+     * annotations on the method (e.g. @BotReplyMarkup). Delegates to the 3-argument variant.
+     */
+    default void handleReturnType(BotRequest botRequest, BotResponse botResponse,
+                                  Object returnValue, Method method) {
+        handleReturnType(botRequest, botResponse, returnValue);
+    }
 }
 ```
 
 Register any `BotReturnTypeHandler` as a Spring `@Bean`. The framework collects them all and
-returns the **first matching handler** — registration order matters.
+returns the **first matching handler** — registration order matters. If no handler supports the
+method's return type, the dispatch fails with an `IllegalArgumentException`.
+
+`BotReturnTypeHandlerAdapter` (same package, since 0.0.7) is an abstract base class with these
+defaults already in place — extend it and implement only `supportsReturnType` and one of the
+`handleReturnType` variants.
 
 ## Built-in Handlers
 
 | Return type | Handler class |
 |---|---|
 | `void` | `BotVoidReturnHandler` — no response sent |
-| `String` | `BotStringReturnHandler` → `SendMessage` |
+| `String` | `BotStringReturnHandler` → `SendMessage` (honours `@BotParseMode`; skipped with a warning when the update has no chat) |
 | `PlainReply` | `BotPlainReplyReturnTypeHandler` — delegates to `BotReplyActionChain` |
 | `BotApiMethod<?>` | `BotBotApiMethodReturnHandler` — enqueued directly |
-| `Collection<BotApiMethod<?>>` | `BotBotApiMethodsReturnHandler` — all enqueued |
+| `Collection<BotApiMethod<?>>` | `BotBotApiMethodsReturnHandler` — all enqueued. Wildcard element types such as `List<? extends BotApiMethod<?>>` are accepted since 0.1.0 |
 | `Collection<Object>` (mixed) | `BotMixedCollectionReturnTypeHandler` — per-element dispatch |
 | `LocalizedReply` *(core-i18n)* | `BotLocalizedReplyReturnTypeHandler` — delegates to `BotReplyActionChain` |
 
@@ -178,7 +194,11 @@ public TemplateReply onInvoice(AppUser user) {
 
 ## Using supportsElement for Mixed Collections
 
-Implement `supportsElement` to participate in `Collection<Object>` dispatch:
+Implement `supportsElement` to participate in `Collection<Object>` dispatch. Each non-null
+element goes to the first handler whose `supportsElement` returns `true`; `null` elements are
+skipped, and an element no handler supports is dropped with a warning. Elements are handled
+through the 3-argument `handleReturnType`, so method annotations such as `@BotParseMode` are
+not applied to them:
 
 ```java
 @BotCommand("/order")

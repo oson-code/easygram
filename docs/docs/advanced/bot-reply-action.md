@@ -29,7 +29,7 @@ _and_ dismissing the callback spinner.
 ```
 BotReplyActionChain
   │
-  ├── SendMessageReplyAction      (order=10)  supports when: !callbackAlert && (!editMessage || !callbackQuery)
+  ├── SendMessageReplyAction      (order=10)  supports when: !(callbackAlert && callbackQuery) && (!editMessage || !callbackQuery)
   ├── EditMessageReplyAction      (order=10)  supports when: !callbackAlert && editMessage && callbackQuery
   └── AnswerCallbackQueryReplyAction (order=20) supports when: answerCallbackQuery == true
 ```
@@ -63,12 +63,24 @@ public interface BotReplyAction {
 
 | Action class | Order | Fires when |
 |---|---|---|
-| `SendMessageReplyAction` | 10 | `!callbackAlert` AND (`!editMessage` OR update is not a callback query) |
+| `SendMessageReplyAction` | 10 | NOT (`callbackAlert` AND update is a callback query) AND (`!editMessage` OR update is not a callback query) |
 | `EditMessageReplyAction` | 10 | `!callbackAlert` AND `editMessage == true` AND update **is** a callback query |
-| `AnswerCallbackQueryReplyAction` | 20 | `answerCallbackQuery == true` |
+| `AnswerCallbackQueryReplyAction` | 20 | `answerCallbackQuery == true` (no-op when the update is not a callback query) |
 
 All three are registered as `@ConditionalOnMissingBean` — replacing one does not affect
 the others.
+
+Behaviour details of the built-ins (since 0.1.0):
+
+- **`callbackAlert` on a non-callback update** — the alert only replaces the message when
+  there is a callback query to answer. On any other update (e.g. a text message),
+  `SendMessageReplyAction` still sends the message.
+- **No chat to send to** — when the update carries no chat (e.g. a callback from an
+  inline-mode message), `SendMessageReplyAction` logs a warning and skips the message instead
+  of failing, so later actions such as `AnswerCallbackQueryReplyAction` still run.
+- **Inline-mode messages** — when the callback comes from an inline-mode message (it carries
+  only an `inline_message_id`), `EditMessageReplyAction` edits the message by
+  `inline_message_id` instead of chat id + message id.
 
 ---
 
@@ -79,6 +91,7 @@ the others.
 ```java
 import org.springframework.stereotype.Component;
 import org.telegram.telegrambots.meta.api.methods.ForwardMessage;
+import org.telegram.telegrambots.meta.api.objects.message.Message;
 import uz.osoncode.easygram.core.model.BotRequest;
 import uz.osoncode.easygram.core.model.BotResponse;
 import uz.osoncode.easygram.core.reply.ReplyOptions;
@@ -91,19 +104,19 @@ public class AuditForwardReplyAction implements BotReplyAction {
 
     @Override
     public boolean supports(ReplyOptions options, BotRequest request) {
-        // fire for every non-callback-alert send
-        return !options.callbackAlert();
+        // fire for every non-callback-alert reply to an incoming message
+        return !options.callbackAlert() && request.getUpdate().hasMessage();
     }
 
     @Override
     public void execute(BotRequest request, BotResponse response,
                         String resolvedText, ReplyOptions options) {
-        // BotApiMethod calls are queued; forwarding happens after the main message is sent
+        // BotApiMethod calls are queued and executed in order after the chain completes
+        Message incoming = request.getUpdate().getMessage();
         response.addBotApiMethod(ForwardMessage.builder()
                 .chatId(AUDIT_CHAT_ID)
-                .fromChatId(String.valueOf(request.getChat().getId()))
-                .messageId(request.getMessage() != null
-                        ? request.getMessage().getMessageId() : 0)
+                .fromChatId(String.valueOf(incoming.getChatId()))
+                .messageId(incoming.getMessageId())
                 .build());
     }
 
@@ -114,29 +127,31 @@ public class AuditForwardReplyAction implements BotReplyAction {
 }
 ```
 
-### Example 2 — Pin message when a `ReplyOptions` flag is set
+### Example 2 — Pin message when the handler sets a flag
 
-Add a custom option by extending `ReplyOptions` is not currently possible (it is a record),
-so use the simplest approach: a thread-local flag or a custom `PlainReply` subclass.
-Alternatively, reserve a `ReplyOptions` field you control at the call site:
+Adding a custom option is not possible by extension: `ReplyOptions` is a record and
+`PlainReply` is a `final` class. Do not repurpose an existing option either — every
+`ReplyOptions` field is sent to Telegram (for example, `callbackUrl` becomes the `url` of
+`answerCallbackQuery`). The simplest side channel is a request attribute: the handler injects
+`BotRequest` and sets a flag, and the action reads it in `supports()`:
 
 ```java
 @Component
 public class PinMessageReplyAction implements BotReplyAction {
 
-    // Convention: use callbackUrl field with a "pin:" prefix as a side-channel flag.
-    // A cleaner approach is to create a custom ReplyWrapper that wraps ReplyOptions.
+    public static final String PIN_ATTRIBUTE = "pinReply";
 
     @Override
     public boolean supports(ReplyOptions options, BotRequest request) {
-        return options.callbackUrl() != null && options.callbackUrl().startsWith("pin:");
+        // set by the handler: botRequest.setAttribute(PinMessageReplyAction.PIN_ATTRIBUTE, true)
+        return Boolean.TRUE.equals(request.getAttribute(PIN_ATTRIBUTE));
     }
 
     @Override
     public void execute(BotRequest request, BotResponse response,
                         String resolvedText, ReplyOptions options) {
-        // PIN logic — messageId is not yet known here; use a BotStartTrigger or
-        // post-send hook for actual pinning.
+        // PIN logic — the id of the message being sent is not known yet here (queued
+        // methods run after the chain), so the actual pin must happen elsewhere.
     }
 }
 ```
@@ -188,7 +203,10 @@ public SendMessageReplyAction sendMessageReplyAction(Optional<BotMarkupRegistry>
 }
 ```
 
-Or provide your own class that implements `BotReplyAction` with the same `getOrder()`.
+Each built-in is created only when no bean of its own type exists
+(`@ConditionalOnMissingBean(SendMessageReplyAction.class)`), so the replacement must be a
+`SendMessageReplyAction` (or a subclass of it). A separate class that merely implements
+`BotReplyAction` is registered **in addition to** the built-in — both would fire.
 
 ---
 
@@ -199,10 +217,11 @@ drives every `supports()` decision:
 
 | `ReplyOptions` field | Controls which action fires |
 |---|---|
-| `callbackAlert = true` | Only `AnswerCallbackQueryReplyAction` (shows an alert popup) |
+| `callbackAlert = true` + callback query | Only `AnswerCallbackQueryReplyAction` (shows an alert popup) |
+| `callbackAlert = true` on any other update | `SendMessageReplyAction` — the message is still sent (since 0.1.0) |
 | `editMessage = true` + callback query | `EditMessageReplyAction` |
 | `answerCallbackQuery = true` | `AnswerCallbackQueryReplyAction` in addition to send/edit |
-| `parseMode`, `disableNotification`, etc. | Forwarded verbatim to `SendMessage` / `EditMessageText` |
+| `parseMode`, `disableNotification`, `protectContent`, `messageThreadId`, `replyParameters`, `linkPreviewOptions` | Forwarded to `SendMessage`; `EditMessageText` receives only `parseMode` and `linkPreviewOptions` |
 
 ---
 

@@ -22,7 +22,7 @@ there (since 0.0.7), so applications can run without Micrometer or Actuator. Dec
 <dependency>
     <groupId>uz.osoncode.easygram</groupId>
     <artifactId>core-observability</artifactId>
-    <version>0.0.7</version>
+    <version>0.1.0</version>
 </dependency>
 
 <!-- Spring Boot Actuator — health, info, prometheus endpoints -->
@@ -31,6 +31,18 @@ there (since 0.0.7), so applications can run without Micrometer or Actuator. Dec
     <artifactId>spring-boot-starter-actuator</artifactId>
 </dependency>
 ```
+
+Activation conditions:
+
+| Component | Registered when |
+|---|---|
+| `BotObservabilityFilter` | An `ObservationRegistry` bean exists (Spring Boot Actuator provides one) |
+| `easygram.handler.errors` counter | Additionally, a `MeterRegistry` bean exists |
+| `BotHealthIndicator`, `BotInfoContributor` | `spring-boot-actuator` is on the classpath and a `Bot` bean exists |
+
+All three beans are `@ConditionalOnMissingBean`. Since 0.1.0 the health indicator and info
+contributor are configured after every transport auto-configuration (long polling, webhook,
+Kafka / RabbitMQ consumer), so they are registered whichever transport defines the `Bot` bean.
 
 ## Actuator Setup
 
@@ -82,11 +94,11 @@ Reports `UNKNOWN` while the bot is still initializing (metadata not yet populate
 
 ### BotInfoContributor
 
-Auto-registered bean that adds a `telegram-bot` section to `/actuator/info`:
+Auto-registered bean that adds an `easygram` section to `/actuator/info`:
 
 ```json
 {
-  "telegram-bot": {
+  "easygram": {
     "id": 123456789,
     "username": "my_awesome_bot",
     "firstName": "MyBot",
@@ -95,7 +107,8 @@ Auto-registered bean that adds a `telegram-bot` section to `/actuator/info`:
 }
 ```
 
-Both components are skipped if the bot has not finished its `GetMe` call.
+Until the bot has finished its `GetMe` call, the health indicator reports `UNKNOWN` (with a
+`reason` detail) and the info contributor adds nothing.
 Override them with your own `@Bean` of the same type if you need custom logic.
 
 ---
@@ -106,23 +119,28 @@ Override them with your own `@Bean` of the same type if you need custom logic.
 processing chain in a Micrometer `Observation`. Every update is automatically timed and, when a
 tracing bridge is on the classpath, traced.
 
+Since 0.1.0 the observation is also made **current** (opened in scope) while the rest of the
+chain runs, so spans created by handler code, the Telegram client and the broker publishers
+become children of the `easygram.update` span, and log lines written during dispatch carry its
+trace id.
+
 ### Metric name
 
 | Micrometer name | Prometheus series |
 |---|---|
-| `easygram.update` | `telegram_bot_update_seconds_count` |
-| | `telegram_bot_update_seconds_sum` |
-| | `telegram_bot_update_seconds_max` |
-| | `telegram_bot_update_seconds_bucket` (when histogram enabled) |
+| `easygram.update` | `easygram_update_seconds_count` |
+| | `easygram_update_seconds_sum` |
+| | `easygram_update_seconds_max` |
+| | `easygram_update_seconds_bucket` (when histogram enabled) |
 
 ### Tags
 
 **Low-cardinality** (present on both metrics and spans):
 
-| Tag | Values | Description |
+| Tag (Prometheus label) | Values | Description |
 |---|---|---|
-| `update_type` | `message`, `callback_query`, `inline_query`, `edited_message`, `channel_post`, `poll`, `poll_answer`, `my_chat_member`, `chat_member`, `chat_join_request`, `business_connection`, `business_message`, `edited_business_message`, `deleted_business_message`, `paid_media_purchased`, … | Type of the incoming Telegram Update |
-| `transport_type` | `LONG_POLLING`, `WEBHOOK` | Active transport (broker consumer bots emit the broker type via MDC) |
+| `update.type` (`update_type`) | `message`, `callback_query`, `inline_query`, `edited_message`, `channel_post`, `edited_channel_post`, `chosen_inline_result`, `shipping_query`, `pre_checkout_query`, `poll`, `poll_answer`, `my_chat_member`, `chat_member`, `chat_join_request`, `business_connection`, `business_message`, `edited_business_message`, `deleted_business_message`, `paid_media_purchased`, `unknown` | Type of the incoming Telegram Update |
+| `transport.type` (`transport_type`) | `LONG_POLLING`, `WEBHOOK`, `KAFKA_CONSUMER`, `RABBIT_CONSUMER` | Active transport (`easygram.update.transport`) |
 
 ### Error counter
 
@@ -144,25 +162,26 @@ sum(rate(easygram_handler_errors_total[1m]))
 # Error rate by exception type (useful for dashboards)
 sum(rate(easygram_handler_errors_total[1m])) by (exception)
 
-# Alert if TelegramApiException rate exceeds 5/min
-rate(easygram_handler_errors_total{exception="TelegramApiException"}[1m]) * 60 > 5
+# Alert if IllegalStateException rate exceeds 5/min
+rate(easygram_handler_errors_total{exception="IllegalStateException"}[1m]) * 60 > 5
 
 # Top error types over the last hour
 topk(5, sum(increase(easygram_handler_errors_total[1h])) by (exception))
 ```
 
 :::note Optional MeterRegistry (0.0.7+)
-The `core-observability` module now starts without a `MeterRegistry` bean on the classpath.
-Metrics become no-ops. You can include the module without Micrometer for the health indicator
-and MDC tracing benefits alone.
+The `core-observability` module now starts without a `MeterRegistry` bean. The
+`easygram.handler.errors` counter is then not recorded; the observation itself only needs an
+`ObservationRegistry`. MDC correlation (`BotMdcFilter`) lives in `core` and works without this
+module.
 :::
 
 **High-cardinality** (present in spans/traces only — not in Prometheus labels):
 
 | Tag | Description |
 |---|---|
-| `user_id` | Telegram user ID (when resolvable) |
-| `chat_id` | Telegram chat ID (when resolvable) |
+| `user.id` | Telegram user ID (when resolvable) |
+| `chat.id` | Telegram chat ID (when resolvable) |
 
 ---
 
@@ -191,19 +210,19 @@ scrape_configs:
 
 ```promql
 # Update throughput (req/s, last 5 minutes)
-sum(rate(telegram_bot_update_seconds_count[5m]))
+sum(rate(easygram_update_seconds_count[5m]))
 
 # Throughput by update type
-sum by (update_type) (rate(telegram_bot_update_seconds_count[5m]))
+sum by (update_type) (rate(easygram_update_seconds_count[5m]))
 
 # Average processing time
-rate(telegram_bot_update_seconds_sum[5m]) / rate(telegram_bot_update_seconds_count[5m])
+rate(easygram_update_seconds_sum[5m]) / rate(easygram_update_seconds_count[5m])
 
 # P95 latency (requires percentiles-histogram: true)
-histogram_quantile(0.95, sum by (le) (rate(telegram_bot_update_seconds_bucket[5m])))
+histogram_quantile(0.95, sum by (le) (rate(easygram_update_seconds_bucket[5m])))
 
 # Error rate (updates that threw an exception)
-sum(rate(telegram_bot_update_seconds_count{error!="none",error!=""}[5m]))
+sum(rate(easygram_update_seconds_count{error!="none",error!=""}[5m]))
 ```
 
 ---
@@ -229,20 +248,20 @@ samples/i18n-registration-bot/
 
 | Panel | Query |
 |---|---|
-| Total updates | `sum(telegram_bot_update_seconds_count)` |
-| Update rate | `rate(telegram_bot_update_seconds_count[5m])` |
+| Total updates | `sum(easygram_update_seconds_count)` |
+| Update rate | `rate(easygram_update_seconds_count[5m])` |
 | Average processing time | `rate(sum) / rate(count)` |
 | Bot health | `up{job="…"}` |
 | Update rate by type | grouped by `update_type` |
 | P50/P95/P99 latency | `histogram_quantile(0.50/0.95/0.99, …)` |
 | Error rate | `update_type` with `error` tag set |
-| Max latency by type | `telegram_bot_update_seconds_max` |
+| Max latency by type | `easygram_update_seconds_max` |
 
 To spin up the full stack:
 
 ```bash
 cd samples/i18n-registration-bot
-TELEGRAM_BOT_TOKEN=xxx docker compose up
+BOT_TOKEN=xxx docker compose up
 # Grafana: http://localhost:3000  (admin / admin)
 # Prometheus: http://localhost:9090
 ```
@@ -293,8 +312,7 @@ public class CommandMetricsFilter implements BotFilter {
     }
 
     @Override
-    public void doFilter(BotRequest request, BotResponse response, BotFilterChain chain)
-            throws Exception {
+    public void doFilter(BotRequest request, BotResponse response, BotFilterChain chain) {
         Update update = request.getUpdate();
         if (update.hasMessage() && update.getMessage().isCommand()) {
             String command = update.getMessage().getText().split(" ")[0];
@@ -322,33 +340,43 @@ headers through the broker when a Micrometer Tracing bridge is configured.
 ```
 [producer service]
   easygram.update  (BotObservabilityFilter)
-    spring.kafka.producer  (KafkaTemplate — observationEnabled=true)
+    spring.kafka.template  (KafkaTemplate — observationEnabled=true)
            ↓ W3C traceparent in Kafka record
 
 [consumer service]
-  spring.kafka.consumer  (listener container — observationEnabled=true)
+  spring.kafka.listener  (listener container — observationEnabled=true)
     easygram.update  (BotObservabilityFilter — child span)
 ```
 
-The same pattern applies for RabbitMQ (`spring.rabbit.producer` / `spring.rabbit.listener`).
+The same pattern applies for RabbitMQ (`spring.rabbit.template` / `spring.rabbit.listener`).
 
-Easygram automatically enables `observationEnabled=true` on listener container factories when
-`ObservationRegistry` is present — no extra configuration needed.
+When an `ObservationRegistry` bean is present, Easygram automatically enables
+`observationEnabled=true` on the publisher's `KafkaTemplate` / `RabbitTemplate` and on its
+consumer listener containers (`botKafkaListenerContainer`, `botRabbitListenerContainer`) — no
+extra configuration needed. The producer span is a child of `easygram.update` because the
+observation is current during dispatch (since 0.1.0).
 
 ### Disabling propagation
 
-Register your own factory bean to opt out:
+Register your own listener container under the same bean name to opt out on the consumer side
+(the built-in one is `@ConditionalOnMissingBean(name = "botKafkaListenerContainer")`):
 
 ```java
-@Bean(name = "botKafkaListenerContainerFactory")
-public ConcurrentKafkaListenerContainerFactory<Object, Object> customKafkaFactory(
-        ConsumerFactory<Object, Object> cf) {
-    var factory = new ConcurrentKafkaListenerContainerFactory<Object, Object>();
-    factory.setConsumerFactory(cf);
-    // observation intentionally disabled
-    return factory;
+@Bean(name = "botKafkaListenerContainer")
+public ConcurrentMessageListenerContainer<Object, Object> botKafkaListenerContainer(
+        EasygramKafkaConsumerFactoryProvider consumerFactoryProvider,
+        EasygramKafkaProperties kafkaProperties,
+        KafkaBotUpdateListener kafkaBotUpdateListener) {
+    ContainerProperties props = new ContainerProperties(kafkaProperties.topic());
+    props.setGroupId(kafkaProperties.groupId());
+    props.setMessageListener(kafkaBotUpdateListener);
+    // observation intentionally not enabled
+    return new ConcurrentMessageListenerContainer<>(consumerFactoryProvider.provide(), props);
 }
 ```
+
+For RabbitMQ, declare a `SimpleMessageListenerContainer` bean named `botRabbitListenerContainer`
+the same way.
 
 ---
 
@@ -364,7 +392,7 @@ methods — carry these keys automatically.
 | Key | Type | Description |
 |-----|------|-------------|
 | `bot.update.id` | String (integer) | Telegram update ID |
-| `bot.transport` | String (enum name) | Active transport: `LONG_POLLING`, `WEBHOOK`, or broker type (`KAFKA`, `RABBIT`) for consumer bots |
+| `bot.transport` | String (enum name) | Active transport: `LONG_POLLING`, `WEBHOOK`, `KAFKA_CONSUMER` or `RABBIT_CONSUMER` |
 | `bot.user.id` | String (long) | Telegram user ID (set after `BotContextSetterFilter`) |
 | `bot.chat.id` | String (long) | Telegram chat ID (set after `BotContextSetterFilter`) |
 
@@ -393,7 +421,7 @@ Keys are always cleared in `finally` at the end of filter chain execution.
 | Level | What you see |
 |-------|-------------|
 | `ERROR` | Processing failures, unhandled exceptions |
-| `WARN` | No handler matched; no argument resolver found for a parameter |
+| `WARN` | No handler matched; ambiguous handler match; reply skipped because the update has no chat |
 | `INFO` | Bot startup: handler count, markup count, transport type |
 | `DEBUG` | Handler matched per update; state transitions; markup applied |
 | `TRACE` | Per-parameter argument resolution; method invocation; return type dispatch |
