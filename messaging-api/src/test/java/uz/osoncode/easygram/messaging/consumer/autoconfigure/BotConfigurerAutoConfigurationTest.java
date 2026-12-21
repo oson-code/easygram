@@ -14,8 +14,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  *
  * <p>In the new design, {@link CoreAutoConfiguration} reads the transport from
  * {@code easygram.update.transport} (via {@code EasygramUpdateProperties}). The messaging
- * role is expressed separately via {@code easygram.messaging.type}, not in the transport type.
- * Consumer bots simply omit {@code update.transport} — no transport auto-configuration starts.</p>
+ * producer role is expressed separately via {@code easygram.messaging.producer.type}; consumer bots
+ * select {@code easygram.update.transport=KAFKA_CONSUMER} or {@code RABBIT_CONSUMER}.</p>
  */
 class BotConfigurerAutoConfigurationTest {
 
