@@ -13,6 +13,7 @@ import uz.osoncode.easygram.core.exceptionhandler.BotExceptionHandlerRegistry;
 import uz.osoncode.easygram.core.filter.BotFilter;
 import uz.osoncode.easygram.core.provider.EasygramExecutorServiceProvider;
 import uz.osoncode.easygram.core.provider.EasygramTelegramClientProvider;
+import uz.osoncode.easygram.core.util.Strings;
 import uz.osoncode.easygram.core.trigger.BotStartTrigger;
 
 import java.util.List;
@@ -97,7 +98,9 @@ public class WebhookBot extends Bot implements InitializingBean, DisposableBean 
                 .url(webhookBotProperties.url())
                 .dropPendingUpdates(webhookBotProperties.dropPendingUpdates());
 
-        if (Objects.nonNull(webhookBotProperties.secretToken())) {
+        // A blank token is treated as "not configured" (as WebhookController does); sending it
+        // would make SetWebhook fail validation and abort startup.
+        if (Strings.isNotBlank(webhookBotProperties.secretToken())) {
             builder.secretToken(webhookBotProperties.secretToken());
         }
 

@@ -250,4 +250,33 @@ class WebhookControllerIntegrationTest {
         assertThat(controller.receiveUpdate(request).getStatusCode()).isEqualTo(HttpStatus.PAYLOAD_TOO_LARGE);
         assertThat(source.available()).isEqualTo(1_000 - 11);
     }
+
+    // ── WebhookBot: a blank secret token is not sent to SetWebhook ───────────
+
+    @Test
+    void blankSecretToken_isNotSentToSetWebhook() throws Exception {
+        var telegramClient = mock(org.telegram.telegrambots.meta.generics.TelegramClient.class);
+        var botUser = org.telegram.telegrambots.meta.api.objects.User.builder()
+                .id(1L).firstName("Bot").userName("test_bot").isBot(true).build();
+        doReturn(botUser).when(telegramClient).execute(any(GetMe.class));
+        doReturn(true).when(telegramClient).execute(any(org.telegram.telegrambots.meta.api.methods.updates.SetWebhook.class));
+        EasygramWebhookProperties blankSecret = new EasygramWebhookProperties(
+                "https://example.com/webhook", "/webhook", "   ", false, 1_048_576L, 40, false, false);
+        WebhookBot bot = new WebhookBot(
+                new EasygramProperties("test-token"), blankSecret, List.of(), List.of(),
+                new BotDispatcher(new BotHandlerRegistry()), new BotExceptionHandlerRegistry(),
+                token -> telegramClient, () -> java.util.concurrent.Executors.newSingleThreadExecutor());
+
+        bot.afterPropertiesSet();
+
+        var captor = org.mockito.ArgumentCaptor.forClass(org.telegram.telegrambots.meta.api.methods.updates.SetWebhook.class);
+        org.mockito.Mockito.verify(telegramClient, org.mockito.Mockito.atLeastOnce()).execute(captor.capture());
+        List<?> sent = captor.getAllValues();   // may also hold GetMe, depending on captor type-checking
+        assertThat(sent)
+                .filteredOn(org.telegram.telegrambots.meta.api.methods.updates.SetWebhook.class::isInstance)
+                .singleElement()
+                .extracting("secretToken")
+                .isNull();
+        bot.destroy();
+    }
 }
