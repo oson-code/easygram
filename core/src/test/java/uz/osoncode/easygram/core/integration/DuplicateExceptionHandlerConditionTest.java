@@ -15,7 +15,7 @@ import uz.osoncode.easygram.core.stereotype.BotControllerAdvice;
 import java.io.IOException;
 
 import static org.assertj.core.api.Assertions.assertThatNoException;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * Integration tests verifying that {@link BotMethodExceptionHandlerLoader} fails fast at
@@ -41,15 +41,13 @@ class DuplicateExceptionHandlerConditionTest {
                 .withPropertyValues(TOKEN_PROP)
                 .withConfiguration(AutoConfigurations.of(CoreAutoConfiguration.class))
                 .withUserConfiguration(SameExceptionSameController.class)
-                .run(ctx -> {
-                    BotHandlerLoader handlerLoader = ctx.getBean(BotHandlerLoader.class);
-                    handlerLoader.run(null);
-                    BotMethodExceptionHandlerLoader exLoader = ctx.getBean(BotMethodExceptionHandlerLoader.class);
-                    assertThatThrownBy(() -> exLoader.run(null))
+                .run(ctx -> assertThat(ctx).hasFailed()
+                        // Registration runs while the context refreshes, so the duplicate
+                        // fails startup itself (before any transport could deliver updates).
+                        .getFailure()
                             .isInstanceOf(BeanCreationException.class)
                             .hasMessageContaining("IOException")
-                            .hasMessageContaining("Duplicate @BotExceptionHandler mapping detected");
-                });
+                            .hasMessageContaining("Duplicate @BotExceptionHandler mapping detected"));
     }
 
     // ── scenario 2: same exception, different chat states — NOT a conflict ───
@@ -93,15 +91,13 @@ class DuplicateExceptionHandlerConditionTest {
                 .withPropertyValues(TOKEN_PROP)
                 .withConfiguration(AutoConfigurations.of(CoreAutoConfiguration.class))
                 .withUserConfiguration(IOExceptionAdviceA.class, IOExceptionAdviceB.class)
-                .run(ctx -> {
-                    BotHandlerLoader handlerLoader = ctx.getBean(BotHandlerLoader.class);
-                    handlerLoader.run(null);
-                    BotMethodExceptionHandlerLoader exLoader = ctx.getBean(BotMethodExceptionHandlerLoader.class);
-                    assertThatThrownBy(() -> exLoader.run(null))
+                .run(ctx -> assertThat(ctx).hasFailed()
+                        // Registration runs while the context refreshes, so the duplicate
+                        // fails startup itself (before any transport could deliver updates).
+                        .getFailure()
                             .isInstanceOf(BeanCreationException.class)
                             .hasMessageContaining("IOException")
-                            .hasMessageContaining("Duplicate @BotExceptionHandler mapping detected");
-                });
+                            .hasMessageContaining("Duplicate @BotExceptionHandler mapping detected"));
     }
 
     // ── scenario 5: one @BotController + one @BotControllerAdvice — NOT a conflict

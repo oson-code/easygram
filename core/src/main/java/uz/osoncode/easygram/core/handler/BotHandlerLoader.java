@@ -4,6 +4,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.aop.support.AopUtils;
 import org.springframework.beans.factory.BeanCreationException;
+import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.context.ApplicationContext;
@@ -25,6 +26,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 /**
@@ -71,6 +73,15 @@ import java.util.function.Consumer;
  * }
  * }</pre>
  *
+ * <h2>When registration happens</h2>
+ * <p>Registration runs in {@link #afterSingletonsInstantiated()} — after every singleton has been
+ * created but <em>before</em> any {@link org.springframework.context.SmartLifecycle} component
+ * starts. Update sources are lifecycle components (the long-polling session, Kafka and RabbitMQ
+ * listener containers, the embedded web server receiving webhooks), so the first update they
+ * deliver — including a backlog queued while the bot was down — always finds the registry filled.
+ * {@link #run(ApplicationArguments)} is kept for callers that trigger the scan explicitly; it is a
+ * no-op once the scan has run.</p>
+ *
  * @author Islom Mirsaburov
  * @since 0.0.1
  * @see BotMethodHandlerFactory
@@ -78,7 +89,7 @@ import java.util.function.Consumer;
  */
 @Slf4j
 @RequiredArgsConstructor
-public class BotHandlerLoader implements ApplicationRunner {
+public class BotHandlerLoader implements SmartInitializingSingleton, ApplicationRunner {
 
     /** Spring application context used to discover {@link BotController} beans. */
     private final ApplicationContext applicationContext;
@@ -91,6 +102,27 @@ public class BotHandlerLoader implements ApplicationRunner {
 
     /** Factory that creates {@link BotMethodHandler} instances for each discovered method. */
     private final BotMethodHandlerFactory botMethodHandlerFactory;
+
+    /** Guards against scanning twice (lifecycle callback plus an explicit {@link #run} call). */
+    private final AtomicBoolean loaded = new AtomicBoolean();
+
+    /**
+     * Scans and registers once all singletons exist, before update sources start.
+     */
+    @Override
+    public void afterSingletonsInstantiated() {
+        load();
+    }
+
+    /**
+     * Same as {@link #load()}; a no-op when the scan already ran during context refresh.
+     *
+     * @param args application arguments (not used)
+     */
+    @Override
+    public void run(ApplicationArguments args) {
+        load();
+    }
 
     /**
      * Scans {@link BotController} beans and registers their annotated methods as handlers.
@@ -108,11 +140,11 @@ public class BotHandlerLoader implements ApplicationRunner {
      * If two handler methods share the same routing condition (annotation type + value +
      * effective chat state + tier), startup fails with a {@link BeanCreationException}
      * — analogous to Spring MVC rejecting duplicate {@code @RequestMapping} paths.</p>
-     *
-     * @param args application arguments (not used)
      */
-    @Override
-    public void run(ApplicationArguments args) {
+    public void load() {
+        if (!loaded.compareAndSet(false, true)) {
+            return;
+        }
         var controllers = applicationContext.getBeansWithAnnotation(BotController.class);
         log.info("Scanning {} @BotController bean(s) for handler methods", controllers.size());
 

@@ -3,6 +3,7 @@ package uz.osoncode.easygram.core.exceptionhandler;
 import lombok.RequiredArgsConstructor;
 import org.springframework.aop.support.AopUtils;
 import org.springframework.beans.factory.BeanCreationException;
+import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.context.ApplicationContext;
@@ -24,10 +25,11 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Predicate;
 
 /**
- * {@link ApplicationRunner} that scans all {@link BotController}-annotated beans at
+ * Startup component that scans all {@link BotController}-annotated beans at
  * application startup and registers their {@link BotExceptionHandler}-annotated methods
  * in the {@link BotExceptionHandlerRegistry}.
  *
@@ -47,11 +49,20 @@ import java.util.function.Predicate;
  * Method-level {@link BotChatState} overrides the class-level annotation, consistent with
  * the behavior of regular handler methods.</p>
  *
+ * <h2>When registration happens</h2>
+ * <p>Registration runs in {@link #afterSingletonsInstantiated()} — after every singleton has been
+ * created but <em>before</em> any {@link org.springframework.context.SmartLifecycle} component
+ * starts. Update sources are lifecycle components (the long-polling session, Kafka and RabbitMQ
+ * listener containers, the embedded web server receiving webhooks), so the first update they
+ * deliver — including a backlog queued while the bot was down — always finds the registry filled.
+ * {@link #run(ApplicationArguments)} is kept for callers that trigger the scan explicitly; it is a
+ * no-op once the scan has run.</p>
+ *
  * @author Islom Mirsaburov
  * @since 0.0.1
  */
 @RequiredArgsConstructor
-public class BotMethodExceptionHandlerLoader implements ApplicationRunner {
+public class BotMethodExceptionHandlerLoader implements SmartInitializingSingleton, ApplicationRunner {
 
     /** Spring application context used to discover {@link BotController} beans. */
     private final ApplicationContext applicationContext;
@@ -78,6 +89,27 @@ public class BotMethodExceptionHandlerLoader implements ApplicationRunner {
      */
     private final MarkupApplicationFilter markupApplicationFilter;
 
+    /** Guards against scanning twice (lifecycle callback plus an explicit {@link #run} call). */
+    private final AtomicBoolean loaded = new AtomicBoolean();
+
+    /**
+     * Scans and registers once all singletons exist, before update sources start.
+     */
+    @Override
+    public void afterSingletonsInstantiated() {
+        load();
+    }
+
+    /**
+     * Same as {@link #load()}; a no-op when the scan already ran during context refresh.
+     *
+     * @param args application arguments (not used)
+     */
+    @Override
+    public void run(ApplicationArguments args) {
+        load();
+    }
+
     /**
      * Scans {@link BotController} and {@link BotControllerAdvice} beans and registers
      * their {@link BotExceptionHandler} methods, respecting any {@link BotChatState} declared
@@ -94,11 +126,12 @@ public class BotMethodExceptionHandlerLoader implements ApplicationRunner {
      * Different controllers may each handle the same exception type, and a controller handler
      * may coexist with an advice handler for the same type.</p>
      *
-     * @param args application arguments (not used).
      * @throws BeanCreationException if a duplicate exception-handler condition is detected.
      */
-    @Override
-    public void run(ApplicationArguments args) {
+    public void load() {
+        if (!loaded.compareAndSet(false, true)) {
+            return;
+        }
         BotChatStateService stateService = botChatStateService.orElse(null);
 
         Map<String, String> controllerSeenKeys = new HashMap<>();
