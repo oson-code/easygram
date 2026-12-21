@@ -9,11 +9,12 @@
 <dependency>
     <groupId>uz.osoncode.easygram</groupId>
     <artifactId>webhook</artifactId>
-    <version>0.0.5</version>
+    <version>0.1.0</version>
 </dependency>
 ```
 
-> Webhook requires `spring-boot-starter-web` on the classpath and a public HTTPS URL.
+> The module brings `spring-boot-starter-web` (embedded Tomcat) transitively. Telegram needs a
+> public HTTPS URL that reaches it.
 
 ## What It Does
 
@@ -21,8 +22,16 @@ The `webhook` module autoconfigures a Spring MVC controller that listens at a co
 
 ## How It Works
 
-1. **Startup:** `WebhookBot.afterPropertiesSet()` calls Telegram's `setWebhook` method, registering `webhook.url` as the endpoint Telegram should call for every new update
-2. **Receiving updates:** Telegram POSTs a JSON `Update` to `webhook.path` (default `/webhook`); Spring MVC deserializes it and hands it to the handler pipeline
+1. **Startup:** `WebhookBot.afterPropertiesSet()` calls `getMe`, runs the `BotStartTrigger` beans, then calls Telegram's `setWebhook` method, registering `webhook.url` (plus `drop-pending-updates`, `max-connections` and — when not blank — `secret-token`) as the endpoint Telegram should call for every new update
+2. **Receiving updates:** Telegram POSTs a JSON `Update` to `webhook.path` (default `/webhook`). `WebhookController` checks the secret token and the body size before reading the body, deserializes it with the configured `ObjectMapper` and runs the handler pipeline on the request thread, so the response is sent after the update has been processed:
+
+   | Response | When |
+   |---|---|
+   | `200 OK` | Update processed — or the body is not valid JSON (logged and dropped, so Telegram does not retry) |
+   | `401 Unauthorized` | A secret token is configured and the `X-Telegram-Bot-Api-Secret-Token` header is missing or wrong (compared in constant time) |
+   | `413 Payload Too Large` | Body larger than `max-body-bytes` — rejected from `Content-Length` up front, otherwise while streaming (at most `max-body-bytes + 1` bytes are buffered) |
+   | `500 Internal Server Error` | The pipeline threw an exception no `@BotExceptionHandler` handled (e.g. a Telegram 429/5xx while sending the reply) — Telegram redelivers the update |
+
 3. **Shutdown:** If `unregister-on-shutdown: true`, `WebhookBot` calls `deleteWebhook` on graceful shutdown, so Telegram stops sending updates to this URL
 
 ## Security: Why `secret-token` Is Important
@@ -37,13 +46,19 @@ easygram:
 ```
 
 Use a cryptographically random value (e.g. `openssl rand -hex 32`) and store it as an environment variable or secret.
+Telegram accepts 1–256 characters from `A-Z`, `a-z`, `0-9`, `_` and `-`.
+
+Without a secret token the bot logs a warning at startup. Set `require-secret-token: true` to
+make a blank token a startup error instead — useful in production profiles. A blank
+`secret-token` counts as not configured: it is not sent to `setWebhook` and requests are not
+checked.
 
 ## HTTPS Requirement
 
 Telegram requires that webhook URLs use HTTPS with a valid TLS certificate. Options:
 
 - **Public domain with a CA certificate** — standard production setup
-- **Self-signed certificate** — supported by Telegram if you upload the certificate via the `certificate` parameter of `setWebhook`
+- **Self-signed certificate** — supported by Telegram if you upload the certificate via the `certificate` parameter of `setWebhook`; `WebhookBot` does not send one, so register the webhook yourself in that case
 - **Reverse proxy** — run Spring Boot on HTTP internally, terminate TLS at nginx/Caddy/AWS ALB
 - **Local development** — use [ngrok](https://ngrok.com/) or [localtunnel](https://localtunnel.me/) to expose your local server (see example below)
 
@@ -87,10 +102,12 @@ easygram:
 | Property | Required | Default | Description |
 |---|---|---|---|
 | `easygram.token` | ✅ | — | Bot token (shared across transports) |
-| `easygram.update.webhook.url` | ✅ | — | Public HTTPS URL Telegram calls |
+| `easygram.update.webhook.url` | ✅ | — | Public HTTPS URL Telegram calls (must start with `https://`) |
 | `easygram.update.webhook.path` | ❌ | `/webhook` | Local request path Spring MVC listens on |
 | `easygram.update.webhook.secret-token` | ❌ | — | Header validation secret (strongly recommended) |
-| `easygram.update.webhook.max-connections` | ❌ | — | 1–100 simultaneous connections (Telegram default is 40) |
+| `easygram.update.webhook.require-secret-token` | ❌ | `false` | Fail startup when `secret-token` is blank |
+| `easygram.update.webhook.max-body-bytes` | ❌ | `1048576` (1 MiB) | Larger request bodies are rejected with `413` |
+| `easygram.update.webhook.max-connections` | ❌ | `40` | 1–100 simultaneous connections, sent to `setWebhook` |
 | `easygram.update.webhook.drop-pending-updates` | ❌ | `false` | Drop queued updates on registration |
 | `easygram.update.webhook.unregister-on-shutdown` | ❌ | `false` | Delete webhook on shutdown |
 
@@ -105,6 +122,8 @@ easygram:
       url: https://bot.example.com/webhook
       path: /webhook
       secret-token: ${WEBHOOK_SECRET}           # optional but recommended
+      require-secret-token: true                # refuse to start without a secret token
+      max-body-bytes: 1048576
       max-connections: 40
       drop-pending-updates: false
       unregister-on-shutdown: false
@@ -119,22 +138,28 @@ Declare only the ones you need to override — everything else keeps its default
 
 | Provider interface | Default | Override example use-case |
 |---|---|---|
-| `BotTelegramClientProvider` | `OkHttpTelegramClient` | Custom client implementation |
-| `BotExecutorServiceProvider` | `newSingleThreadExecutor()` | Fixed thread pool |
-| `BotOkHttpClientProvider` | `new OkHttpClient()` | Custom timeouts / proxy |
-| `BotTelegramUrlProvider` | `TelegramUrl.DEFAULT_URL` | Test / local Telegram mock |
-| `BotObjectMapperProvider` | shared Spring `ObjectMapper` | Custom serialisation modules |
+| `EasygramTelegramClientProvider` | `OkHttpTelegramClient` | Custom client implementation |
+| `EasygramExecutorServiceProvider` | `ThreadPoolExecutor` with `max(2, CPU cores)` threads | Shut down with the bot; webhook updates themselves run on the servlet request thread |
+| `EasygramOkHttpClientProvider` | `new OkHttpClient()` | Custom timeouts / proxy |
+| `EasygramTelegramUrlProvider` | from `easygram.telegram-url.*`, else `TelegramUrl.DEFAULT_URL` | Test / local Telegram mock |
+| `EasygramObjectMapperProvider` | shared Spring `ObjectMapper` | Custom serialisation modules (also used to read the webhook body) |
 
-### Example: custom executor
+The provider interfaces live in `uz.osoncode.easygram.core.provider`. To size the threads that
+process webhook updates, tune the servlet container (e.g. `server.tomcat.threads.max`).
+
+### Example: custom HTTP client
 
 ```java
 @Configuration
 public class BotConfig {
 
     @Bean
-    public BotExecutorServiceProvider botExecutorServiceProvider() {
-        ExecutorService pool = Executors.newFixedThreadPool(4);
-        return () -> pool;
+    public EasygramOkHttpClientProvider botOkHttpClientProvider() {
+        OkHttpClient client = new OkHttpClient.Builder()
+                .connectTimeout(30, TimeUnit.SECONDS)
+                .readTimeout(30, TimeUnit.SECONDS)
+                .build();
+        return () -> client;
     }
 }
 ```
@@ -143,25 +168,30 @@ public class BotConfig {
 
 ```java
 @Bean
-public BotTelegramUrlProvider botTelegramUrlProvider() {
-    return () -> new TelegramUrl("http", "localhost", 8080);
+public EasygramTelegramUrlProvider botTelegramUrlProvider() {
+    return () -> new TelegramUrl("http", "localhost", 8080, false); // schema, host, port, testServer
 }
 ```
+
+The same works without code through `easygram.telegram-url.schema`, `host` and `port`.
 
 ### Example: startup hook
 
 ```java
+@Slf4j
 @Component
 public class MyStartTrigger implements BotStartTrigger {
 
     @Override
-    public void onStart(User botUser, TelegramClient client) {
-        log.info("Bot @{} started", botUser.getUserName());
+    public void execute(User bot, TelegramClient telegramClient) {
+        log.info("Bot @{} started", bot.getUserName());
     }
 }
 ```
 
-Declaring any of these `@Bean` methods replaces only that provider; all other defaults remain active.
+`BotStartTrigger` beans run once, after `getMe` and before `setWebhook`.
+
+Declaring any of these `@Bean` methods replaces only that provider (or adds a trigger); all other defaults remain active.
 
 ## Webhook vs. Long-Polling
 
