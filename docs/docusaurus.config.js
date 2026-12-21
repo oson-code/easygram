@@ -54,7 +54,8 @@ const config = {
         sitemap: {
           changefreq: 'weekly',
           priority: 0.5,
-          ignorePatterns: ['/tags/**', '/0.0.1/**', '/0.0.2/**', '/0.0.3/**', '/0.0.4/**', '/0.0.5/**', '/0.0.6/**'],
+          // Archived doc versions are served under /docs/<version>/; only the current docs are listed.
+          ignorePatterns: ['/**/tags/**', '/docs/0.*/**'],
           filename: 'sitemap.xml',
         },
       }),
