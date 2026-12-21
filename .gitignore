@@ -35,6 +35,8 @@ build/
 ### OS ###
 .DS_Store
 Thumbs.db
-.github
+# GitHub: only the workflows are tracked
+.github/*
+!.github/workflows/
 graphify-out
 .understand-anything

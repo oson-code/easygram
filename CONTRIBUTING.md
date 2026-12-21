@@ -76,7 +76,7 @@ e2e/run.sh            # build, start, run all scenarios, tear down
 e2e/run.sh --keep     # leave the containers running afterwards
 ```
 
-See [e2e/README.md](e2e/README.md).
+See [e2e/README.md](e2e/README.md). CI runs the same suite on every pull request.
 
 ---
 
@@ -161,7 +161,7 @@ mvn spring-boot:run
 3. **Build and verify:**
    ```bash
    mvn install
-   e2e/run.sh   # optional — end-to-end suite in Docker
+   e2e/run.sh   # optional locally — CI runs it on the pull request
    ```
 
 4. **Commit** following the [conventions below](#commit-message-conventions)
