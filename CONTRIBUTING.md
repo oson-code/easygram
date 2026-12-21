@@ -16,6 +16,7 @@ Thank you for your interest in contributing! This guide covers everything you ne
 - [Requesting Features](#requesting-features)
 - [Submitting a Pull Request](#submitting-a-pull-request)
 - [Commit Message Conventions](#commit-message-conventions)
+- [Releasing](#releasing)
 - [License](#license)
 
 ---
@@ -62,7 +63,8 @@ mvn install -DskipTests
 mvn install -pl core-api -am
 ```
 
-No GPG key is needed: signing and Maven Central publishing only run in the `release` profile.
+No GPG key is needed: signing and Maven Central publishing only run in the `release` profile
+(see [Releasing](#releasing)).
 
 ---
 
@@ -210,6 +212,46 @@ feat(core-api): add builder pattern to PlainReply
 fix(webhook): validate secret-token header before deserialization
 docs(transports): add jprq local testing guide to webhook-guide
 ```
+
+---
+
+## Releasing
+
+Releases are published to Maven Central by [`.github/workflows/release.yml`](.github/workflows/release.yml)
+when a GitHub release is published.
+
+1. **Set the release version** on a branch and merge it to `main` through a pull request. Every
+   module and both sample `library.version` properties must carry it (Maven Central versions are
+   immutable — a published version can never be replaced):
+   ```bash
+   mvn versions:set -DnewVersion=0.0.8 -DgenerateBackupPoms=false
+   mvn -f samples/pom.xml versions:set-property -Dproperty=library.version -DnewVersion=0.0.8 -DgenerateBackupPoms=false
+   mvn -f samples/pom.xml versions:set -DnewVersion=0.0.8 -DgenerateBackupPoms=false
+   mvn -f samples/producer-bot/pom.xml versions:set-property -Dproperty=library.version -DnewVersion=0.0.8 -DgenerateBackupPoms=false
+   ```
+2. **Publish a GitHub release** whose tag is the version (`0.0.8` or `v0.0.8`) on that commit.
+3. The workflow runs the full CI (build, tests, samples, e2e) on the tag, checks that the tag, the
+   modules and the samples all carry the same non-snapshot version, then signs the artifacts and
+   uploads them to the Central Portal with automatic publishing. The job finishes once Central
+   reports the release as published; it appears on Maven Central shortly after.
+
+The `publish` job runs in the `maven-central` GitHub environment; add required reviewers there for
+a manual approval step. It needs four secrets (repository or environment):
+
+| Secret | Value |
+|---|---|
+| `MAVEN_CENTRAL_USERNAME` | Central Portal user token — username (central.sonatype.com → Account → Generate User Token) |
+| `MAVEN_CENTRAL_PASSWORD` | Central Portal user token — password |
+| `MAVEN_GPG_KEY` | ASCII-armored private signing key: `gpg --armor --export-secret-keys <key-id>` |
+| `MAVEN_GPG_PASSPHRASE` | Passphrase of that key |
+
+The key's public part must be on a public key server (e.g. `gpg --keyserver keys.openpgp.org --send-keys <key-id>`).
+Run the workflow by hand (Actions → Release → Run workflow) for a **dry run**: it builds and signs
+with the real secrets but uploads nothing.
+
+To release from a workstation instead: `mvn -P release deploy`, with a `central` server holding the
+user token in `~/.m2/settings.xml` and the key in the local GPG keyring. Add
+`-DautoPublish=true -DwaitUntil=published` to skip the manual "Publish" step in the Central Portal.
 
 ---
 
