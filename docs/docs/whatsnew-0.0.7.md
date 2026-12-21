@@ -280,7 +280,7 @@ concurrent load:
 | **Thread-safe handler registry** | `BotHandlerRegistry` lists are now `CopyOnWriteArrayList`, preventing `ConcurrentModificationException` if handlers are iterated concurrently during hot reload |
 | **Bounded regex cache** | `@BotTextPattern` compiled patterns are cached in an LRU map capped at 512 entries, preventing unbounded heap growth when many unique patterns are dynamically generated |
 | **Exception handler resolution** | `@BotExceptionHandler` methods in a `@BotController` handle only that controller's exceptions and always win over `@BotControllerAdvice` handlers; within each group the most specific exception type wins. An exception that no handler matches is matched against its causes (e.g. a `TelegramApiException` wrapped by the sender), and it is routed exactly once, however many filters are in the chain |
-| **Telegram send error classification** | `BotApiMethodsSenderFilter` classifies Telegram API errors: **4xx (permanent)** are logged and suppressed; **5xx / network errors** are logged and re-thrown to your `@BotExceptionHandler` methods |
+| **Telegram send error classification** | `BotApiMethodsSenderFilter` classifies Telegram API errors: **4xx (permanent)** are logged and suppressed; **429, 5xx and network errors** are logged and re-thrown to your `@BotExceptionHandler` methods |
 | **RabbitMQ ACK-always policy** | `RabbitBotUpdateListener` always ACKs messages regardless of processing outcome — prevents infinite requeue loops on permanent failures |
 
 ### Telegram send error classification
@@ -288,15 +288,17 @@ concurrent load:
 `BotApiMethodsSenderFilter` distinguishes between retryable and non-retryable Telegram API
 errors:
 
-- **4xx (client errors — e.g. `400 Bad Request`, `403 Forbidden`, `404 Not Found`)** —
-  logged as `ERROR` and **suppressed**. These are permanent: resending the same payload to
+- **4xx (client errors — e.g. `400 Bad Request`, `403 Forbidden`, `404 Not Found`)**, except
+  429 — logged as `ERROR` and **suppressed**. These are permanent: resending the same payload to
   Telegram will never succeed. Re-throwing would cause broker transports (RabbitMQ, Kafka)
   to enter an infinite requeue loop. Fix the message payload in your handler instead.
-- **5xx / network errors** — logged as `ERROR` and **re-thrown** so your
-  `@BotExceptionHandler` methods can apply retry or alert logic.
+- **429 Too Many Requests, 5xx and network errors** — transient; logged as `ERROR` and
+  **re-thrown** so your `@BotExceptionHandler` methods can apply retry or alert logic. The
+  sender wraps the checked `TelegramApiException` in a `RuntimeException`; exception handlers are
+  matched against the cause chain, so a `TelegramApiException` handler receives it.
 
 ```java
-// Only 5xx and network errors reach this handler — 4xx are already suppressed
+// Only 429, 5xx and network errors reach this handler — other 4xx are already suppressed
 @BotExceptionHandler(TelegramApiException.class)
 public void onTelegramError(TelegramApiException e) {
     log.error("Transient Telegram API error (5xx or network): {}", e.getMessage());

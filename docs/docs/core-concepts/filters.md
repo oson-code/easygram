@@ -85,12 +85,12 @@ When calling the Telegram API, this filter classifies errors by HTTP status so t
 
 | Error type | HTTP range | Behavior |
 |---|---|---|
-| **Telegram client error (permanent)** | 4xx (400–499) | Logged as `ERROR`, **suppressed** — not re-thrown |
-| **Telegram server error / network failure** | 5xx / connection error | Logged as `ERROR`, **re-thrown** |
+| **Telegram client error (permanent)** | 4xx (400–499) except 429 | Logged as `ERROR`, **suppressed** — not re-thrown |
+| **Rate limit / server error / network failure** | 429, 5xx / connection error | Logged as `ERROR`, **re-thrown** |
 
 4xx errors (bad parse mode, forbidden, chat not found) represent invalid requests that will
-never succeed — retrying them is pointless. Only 5xx and network errors are propagated to
-your `@BotExceptionHandler` methods so you can apply retry or alert logic.
+never succeed — retrying them is pointless. Only transient errors (429, 5xx, network) are
+propagated to your `@BotExceptionHandler` methods so you can apply retry or alert logic.
 
 ## Creating Custom Filters
 
