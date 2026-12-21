@@ -6,7 +6,7 @@
     <parent>
         <groupId>uz.osoncode.easygram.samples</groupId>
         <artifactId>samples-parent</artifactId>
-        <version>0.0.7</version>
+        <version>0.1.0</version>
         <relativePath>../pom.xml</relativePath>
     </parent>
 
@@ -19,10 +19,17 @@
     </description>
 
     <dependencies>
-        <!-- Easygram starter — includes core, core-observability, longpolling, webhook, messaging-api, core-i18n -->
+        <!-- Easygram starter — includes core, longpolling, webhook, messaging-api, core-i18n -->
         <dependency>
             <groupId>uz.osoncode.easygram</groupId>
             <artifactId>spring-boot-starter</artifactId>
+        </dependency>
+
+        <!-- Metrics (easygram.update timer), update spans and the bot health indicator.
+             Optional in spring-boot-starter, so it must be declared to be used. -->
+        <dependency>
+            <groupId>uz.osoncode.easygram</groupId>
+            <artifactId>core-observability</artifactId>
         </dependency>
 
         <!-- Kafka consumer transport driver — optional in messaging-api, must be declared explicitly -->

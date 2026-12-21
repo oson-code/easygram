@@ -91,7 +91,9 @@ public final class BotDispatcher {
             }
             return Optional.empty();
         }
-        if (matches.size() > 1) {
+        // Tiers are sorted by priority, so several matches are only ambiguous when the first two
+        // have equal priority (e.g. a specific handler and a lower-priority catch-all is not).
+        if (matches.size() > 1 && matches.get(0).compareTo(matches.get(1)) == 0) {
             log.warn("Ambiguous handler dispatch in '{}' tier — {} handlers matched the same request. " +
                      "Using first. Matched: {}",
                     tierName, matches.size(),

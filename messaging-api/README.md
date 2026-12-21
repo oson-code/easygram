@@ -12,10 +12,10 @@
 - [What's Included](#whats-included)
 - [Configuration Overview](#configuration-overview)
 - [Publisher SPI](#publisher-spi)
-- [Kafka Producer (type: PRODUCER + producer.type: KAFKA)](#kafka-producer)
-- [RabbitMQ Producer (type: PRODUCER + producer.type: RABBIT)](#rabbitmq-producer)
-- [Kafka Consumer Transport (type: CONSUMER + consumer.type: KAFKA)](#kafka-consumer-transport)
-- [RabbitMQ Consumer Transport (type: CONSUMER + consumer.type: RABBIT)](#rabbitmq-consumer-transport)
+- [Kafka Producer (messaging.producer.type: KAFKA)](#kafka-producer)
+- [RabbitMQ Producer (messaging.producer.type: RABBIT)](#rabbitmq-producer)
+- [Kafka Consumer Transport (update.transport: KAFKA_CONSUMER)](#kafka-consumer-transport)
+- [RabbitMQ Consumer Transport (update.transport: RABBIT_CONSUMER)](#rabbitmq-consumer-transport)
 - [Forward-Only Mode](#forward-only-mode)
 - [Custom Publisher](#custom-publisher)
 
@@ -68,22 +68,21 @@ Kafka and RabbitMQ are declared `optional` — add only the broker(s) you use:
 
 ## Configuration Overview
 
-`messaging.type` declares the role of the application:
+The role of the application is set by two properties:
 
-| Role | Config | LongPolling |
-|------|--------|-------------|
-| **Producer** — receives from Telegram, publishes to broker | `messaging.type: PRODUCER` | Starts (unless `forward-only: true` disables all local dispatch) |
-| **Consumer** — reads from broker, dispatches to `@BotController` | `messaging.type: CONSUMER` | **Blocked** — long-polling never starts for consumer bots |
+| Role | Config | Receives updates from |
+|------|--------|-----------------------|
+| **Producer** — receives from Telegram, publishes to broker | `easygram.messaging.producer.type: KAFKA` or `RABBIT` | Telegram, via `easygram.update.transport` (`LONG_POLLING` by default, or `WEBHOOK`); local handlers also run unless `forward-only: true` |
+| **Consumer** — reads from broker, dispatches to `@BotController` | `easygram.update.transport: KAFKA_CONSUMER` or `RABBIT_CONSUMER` | The broker — the consumer transport replaces long polling / webhook |
 
 ```yaml
 easygram:
   token: ${BOT_TOKEN}
+  update:
+    transport: LONG_POLLING  # producer: LONG_POLLING or WEBHOOK; consumer: KAFKA_CONSUMER or RABBIT_CONSUMER
   messaging:
-    type: PRODUCER           # or CONSUMER
     producer:
-      type: KAFKA            # or RABBIT  (only for PRODUCER)
-    consumer:
-      type: KAFKA            # or RABBIT  (only for CONSUMER)
+      type: KAFKA            # or RABBIT  (producer only)
 
     kafka:                   # shared by producer + consumer
       topic: easygram-updates
@@ -115,13 +114,12 @@ public interface BotUpdatePublisher {
 
 ## Kafka Producer
 
-Activate by setting `messaging.type: PRODUCER` and `messaging.producer.type: KAFKA`:
+Activate by setting `easygram.messaging.producer.type: KAFKA`:
 
 ```yaml
 easygram:
   token: ${BOT_TOKEN}
   messaging:
-    type: PRODUCER
     producer:
       type: KAFKA
     kafka:
@@ -144,13 +142,12 @@ spring:
 
 ## RabbitMQ Producer
 
-Activate by setting `messaging.type: PRODUCER` and `messaging.producer.type: RABBIT`:
+Activate by setting `easygram.messaging.producer.type: RABBIT`:
 
 ```yaml
 easygram:
   token: ${BOT_TOKEN}
   messaging:
-    type: PRODUCER
     producer:
       type: RABBIT
     rabbit:
@@ -170,16 +167,15 @@ spring:
 
 ## Kafka Consumer Transport
 
-Activate by setting `messaging.type: CONSUMER` and `messaging.consumer.type: KAFKA`.
-No `update.transport` is needed — long-polling is automatically suppressed for consumer bots.
+Activate by setting `easygram.update.transport: KAFKA_CONSUMER`. The consumer transport replaces
+long polling — the bot does not poll Telegram itself.
 
 ```yaml
 easygram:
   token: ${BOT_TOKEN}           # still required to send replies via Telegram API
+  update:
+    transport: KAFKA_CONSUMER
   messaging:
-    type: CONSUMER
-    consumer:
-      type: KAFKA
     kafka:
       topic: easygram-updates
       group-id: my-bot-group
@@ -197,15 +193,14 @@ spring:
 
 ## RabbitMQ Consumer Transport
 
-Activate by setting `messaging.type: CONSUMER` and `messaging.consumer.type: RABBIT`:
+Activate by setting `easygram.update.transport: RABBIT_CONSUMER`:
 
 ```yaml
 easygram:
   token: ${BOT_TOKEN}
+  update:
+    transport: RABBIT_CONSUMER
   messaging:
-    type: CONSUMER
-    consumer:
-      type: RABBIT
     rabbit:
       queue: easygram-updates
       exchange: easygram-exchange
@@ -227,7 +222,6 @@ forwarding instance:
 ```yaml
 easygram:
   messaging:
-    type: PRODUCER
     forward-only: true       # publish ONLY, skip local handlers
     producer:
       type: KAFKA

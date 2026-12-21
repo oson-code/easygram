@@ -15,7 +15,8 @@ health at `/actuator/health`, and a **`BotInfoContributor`** that exposes bot me
 
 ## Add Dependencies
 
-`spring-boot-starter` includes `core-observability` automatically. For individual modules:
+`core-observability` is **not** pulled in by `spring-boot-starter` — it is an optional dependency
+there (since 0.0.7), so applications can run without Micrometer or Actuator. Declare it explicitly:
 
 ```xml
 <dependency>
@@ -125,28 +126,29 @@ tracing bridge is on the classpath, traced.
 
 ### Error counter
 
-In addition to the timing observation, a **`easygram.update.error_total`** counter is
-incremented for each update that ends in an unhandled exception. Since **0.0.7**, this counter
-carries an **`exception`** tag (the simple class name of the thrown exception):
+In addition to the timing observation, an **`easygram.handler.errors`** counter (since
+**0.0.7**) is incremented for each update whose processing threw an exception — whether or not an
+`@BotExceptionHandler` handled it. It carries an **`exception`** tag (the simple class name of
+the thrown exception):
 
-| Metric | Tag | Description |
-|---|---|---|
-| `easygram.update.error_total` | `exception` | Number of failed updates, broken down by exception type |
+| Metric | Prometheus name | Tag | Description |
+|---|---|---|---|
+| `easygram.handler.errors` | `easygram_handler_errors_total` | `exception` | Number of failed updates, broken down by exception type |
 
 **PromQL examples:**
 
 ```promql
 # Total error rate across all exception types
-rate(easygram_update_error_total_total[1m])
+sum(rate(easygram_handler_errors_total[1m]))
 
 # Error rate by exception type (useful for dashboards)
-sum(rate(easygram_update_error_total_total[1m])) by (exception)
+sum(rate(easygram_handler_errors_total[1m])) by (exception)
 
 # Alert if TelegramApiException rate exceeds 5/min
-rate(easygram_update_error_total_total{exception="TelegramApiException"}[1m]) > 5
+rate(easygram_handler_errors_total{exception="TelegramApiException"}[1m]) * 60 > 5
 
 # Top error types over the last hour
-topk(5, sum(increase(easygram_update_error_total_total[1h])) by (exception))
+topk(5, sum(increase(easygram_handler_errors_total[1h])) by (exception))
 ```
 
 :::note Optional MeterRegistry (0.0.7+)

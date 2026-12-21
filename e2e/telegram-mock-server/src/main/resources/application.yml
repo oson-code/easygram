@@ -1,0 +1,29 @@
+server:
+  port: 8081
+  # Long polls hold a request for up to `timeout` seconds; keep enough threads for every bot.
+  tomcat:
+    threads:
+      max: 200
+
+spring:
+  application:
+    name: telegram-mock-server
+  servlet:
+    multipart:
+      max-file-size: 50MB
+      max-request-size: 50MB
+
+mock:
+  # Upper bound for the getUpdates long-poll wait, whatever the bot asks for.
+  max-long-poll-seconds: 50
+  webhook:
+    # Telegram only accepts https webhook URLs; locally the bots listen on plain http.
+    # Comma-separated "prefix->replacement" pairs applied to the registered URL before delivery,
+    # e.g. "https://webhook-bot.e2e->http://webhook-bot:8080".
+    url-rewrites: ""
+    max-attempts: 3
+    retry-delay-ms: 500
+
+logging:
+  level:
+    uz.osoncode.easygram.mock: INFO

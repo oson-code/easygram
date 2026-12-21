@@ -4,6 +4,8 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.context.ApplicationContext;
+import org.springframework.core.env.Environment;
+import org.springframework.util.StringUtils;
 
 /**
  * Startup bean that validates the configured update transport and produces fast-fail
@@ -53,25 +55,38 @@ public class BotTransportStartupValidator implements SmartInitializingSingleton 
     }
 
     /**
-     * Emits a startup warning when {@code messaging-api} is on the classpath but no
+     * Emits a startup warning when update publishing was requested but no
      * {@link uz.osoncode.easygram.messaging.BotUpdatePublisher} bean was registered.
      *
-     * <p>This is a common misconfiguration: the user added {@code easygram-messaging-kafka}
-     * or {@code easygram-messaging-rabbit} to their POM but forgot to set
-     * {@code easygram.messaging.producer.type}. Updates will be dispatched to local handlers
-     * but never forwarded to a broker.</p>
+     * <p>{@code messaging-api} is on the classpath of every application built on
+     * {@code spring-boot-starter}, so its mere presence says nothing about intent. Publishing was
+     * requested when {@code easygram.messaging.producer.type} is set — no publisher then means the
+     * broker library (spring-kafka / spring-boot-starter-amqp) is missing — or when
+     * {@code easygram.messaging.forward-only=true}, which has no effect without a publisher:
+     * updates are handled locally and never forwarded.</p>
      */
     private void warnIfProducerMissing() {
         try {
             Class<?> publisherClass = Class.forName("uz.osoncode.easygram.messaging.BotUpdatePublisher");
-            String[] beans = applicationContext.getBeanNamesForType(publisherClass);
-            if (beans.length == 0) {
-                log.warn("easygram: messaging-api is on the classpath but no BotUpdatePublisher bean was found. "
-                        + "Updates will NOT be forwarded to any broker. "
-                        + "Set easygram.messaging.producer.type=KAFKA or RABBIT to activate publishing.");
+            if (applicationContext.getBeanNamesForType(publisherClass).length > 0) {
+                return;
             }
         } catch (ClassNotFoundException ignored) {
-            // messaging-api not on classpath — standalone bot, nothing to warn
+            return; // messaging-api not on classpath — standalone bot, nothing to warn
+        }
+        Environment env = applicationContext.getEnvironment();
+        String producerType = env.getProperty("easygram.messaging.producer.type");
+        boolean forwardOnly = env.getProperty("easygram.messaging.forward-only", Boolean.class, false);
+        if (StringUtils.hasText(producerType)) {
+            log.warn("easygram: easygram.messaging.producer.type={} but no BotUpdatePublisher bean was created — "
+                    + "is the broker library on the classpath (spring-kafka for KAFKA, spring-boot-starter-amqp "
+                    + "for RABBIT)? Updates are NOT forwarded to any broker.", producerType);
+        } else if (forwardOnly) {
+            log.warn("easygram: easygram.messaging.forward-only=true but no producer is configured — "
+                    + "updates are handled locally and NOT forwarded to any broker. "
+                    + "Set easygram.messaging.producer.type=KAFKA or RABBIT to activate publishing.");
+        } else {
+            log.debug("easygram: no update publisher configured; updates are handled locally only");
         }
     }
 

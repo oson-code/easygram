@@ -48,7 +48,7 @@ public class BotTextArgumentResolver implements BotArgumentResolver {
     @Override
     public Object resolveArgument(Parameter parameter, BotRequest botRequest, BotResponse botResponse) {
         return Optional.ofNullable(botRequest.getUpdate())
-                .map(Update::getMessage)
+                .map(UpdateMessages::effectiveMessage)
                 .map(Message::getText)
                 .orElse(null);
     }

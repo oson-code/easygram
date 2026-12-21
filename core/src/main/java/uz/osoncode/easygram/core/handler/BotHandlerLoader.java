@@ -4,13 +4,13 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.aop.support.AopUtils;
 import org.springframework.beans.factory.BeanCreationException;
+import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.context.ApplicationContext;
 import org.springframework.core.annotation.AnnotationUtils;
 import org.springframework.util.StringUtils;
 import uz.osoncode.easygram.core.annotation.BotOrder;
-import uz.osoncode.easygram.core.bind.annotation.BotForwardChatState;
 import uz.osoncode.easygram.core.bind.annotation.BotReplyMarkup;
 import uz.osoncode.easygram.core.chatstate.BotChatState;
 import uz.osoncode.easygram.core.handler.metadataresolver.BotMetaDataDefaultResolver;
@@ -20,15 +20,14 @@ import uz.osoncode.easygram.core.handler.metadataresolver.BotMetaDataSpecResolve
 import uz.osoncode.easygram.core.stereotype.BotController;
 
 import java.lang.annotation.Annotation;
-import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
-import java.util.stream.Collectors;
 
 /**
  * {@link ApplicationRunner} that scans all {@link BotController}-annotated beans at
@@ -74,6 +73,15 @@ import java.util.stream.Collectors;
  * }
  * }</pre>
  *
+ * <h2>When registration happens</h2>
+ * <p>Registration runs in {@link #afterSingletonsInstantiated()} — after every singleton has been
+ * created but <em>before</em> any {@link org.springframework.context.SmartLifecycle} component
+ * starts. Update sources are lifecycle components (the long-polling session, Kafka and RabbitMQ
+ * listener containers, the embedded web server receiving webhooks), so the first update they
+ * deliver — including a backlog queued while the bot was down — always finds the registry filled.
+ * {@link #run(ApplicationArguments)} is kept for callers that trigger the scan explicitly; it is a
+ * no-op once the scan has run.</p>
+ *
  * @author Islom Mirsaburov
  * @since 0.0.1
  * @see BotMethodHandlerFactory
@@ -81,7 +89,7 @@ import java.util.stream.Collectors;
  */
 @Slf4j
 @RequiredArgsConstructor
-public class BotHandlerLoader implements ApplicationRunner {
+public class BotHandlerLoader implements SmartInitializingSingleton, ApplicationRunner {
 
     /** Spring application context used to discover {@link BotController} beans. */
     private final ApplicationContext applicationContext;
@@ -94,6 +102,27 @@ public class BotHandlerLoader implements ApplicationRunner {
 
     /** Factory that creates {@link BotMethodHandler} instances for each discovered method. */
     private final BotMethodHandlerFactory botMethodHandlerFactory;
+
+    /** Guards against scanning twice (lifecycle callback plus an explicit {@link #run} call). */
+    private final AtomicBoolean loaded = new AtomicBoolean();
+
+    /**
+     * Scans and registers once all singletons exist, before update sources start.
+     */
+    @Override
+    public void afterSingletonsInstantiated() {
+        load();
+    }
+
+    /**
+     * Same as {@link #load()}; a no-op when the scan already ran during context refresh.
+     *
+     * @param args application arguments (not used)
+     */
+    @Override
+    public void run(ApplicationArguments args) {
+        load();
+    }
 
     /**
      * Scans {@link BotController} beans and registers their annotated methods as handlers.
@@ -111,11 +140,11 @@ public class BotHandlerLoader implements ApplicationRunner {
      * If two handler methods share the same routing condition (annotation type + value +
      * effective chat state + tier), startup fails with a {@link BeanCreationException}
      * — analogous to Spring MVC rejecting duplicate {@code @RequestMapping} paths.</p>
-     *
-     * @param args application arguments (not used)
      */
-    @Override
-    public void run(ApplicationArguments args) {
+    public void load() {
+        if (!loaded.compareAndSet(false, true)) {
+            return;
+        }
         var controllers = applicationContext.getBeansWithAnnotation(BotController.class);
         log.info("Scanning {} @BotController bean(s) for handler methods", controllers.size());
 
@@ -173,7 +202,8 @@ public class BotHandlerLoader implements ApplicationRunner {
                     .forEach(m -> {
                         BotChatState methodChatState = AnnotationUtils.findAnnotation(m, BotChatState.class);
                         BotChatState effectiveChatState = Objects.nonNull(methodChatState) ? methodChatState : classChatState;
-                        boolean hasSpecificState = Objects.nonNull(effectiveChatState) && effectiveChatState.value().length > 0;
+                        // Blank values (BotChatState.ANY) and duplicates are ignored: ANY means "no restriction".
+                        boolean hasSpecificState = !ChatStateValues.requiredStates(effectiveChatState).isEmpty();
 
                         BotOrder botOrderAnnotation = AnnotationUtils.findAnnotation(m, BotOrder.class);
                         int order = Objects.nonNull(botOrderAnnotation) ? botOrderAnnotation.value() : Integer.MAX_VALUE;
@@ -186,22 +216,12 @@ public class BotHandlerLoader implements ApplicationRunner {
                                     + "' has a blank value. Provide the name of a registered @BotMarkup.");
                         }
 
-                        BotForwardChatState forwardChatState = AnnotationUtils.findAnnotation(m, BotForwardChatState.class);
-                        if (Objects.nonNull(forwardChatState) && !StringUtils.hasText(forwardChatState.value())) {
-                            throw new BeanCreationException(
-                                    "BotHandlerLoader",
-                                    "@BotForwardChatState on method '" + targetClass.getName() + "#" + m.getName()
-                                    + "' has a blank value. Provide a non-blank state name.");
-                        }
-
                         // Duplicate condition detection — fail fast, like Spring MVC on duplicate @RequestMapping
                         String tier = hasSpecificState ? "state" : useDefaultSlot ? "default" : "specific";
-                        String stateKey = hasSpecificState
-                                ? Arrays.stream(effectiveChatState.value()).sorted().collect(Collectors.joining(","))
-                                : "";
+                        String stateKey = ChatStateValues.key(effectiveChatState);
                         String handlerDesc = targetClass.getName() + "#" + m.getName();
                         Annotation annotation = AnnotationUtils.findAnnotation(m, resolver.getAnnotationType());
-                        List<String> values = extractAnnotationValues(annotation);
+                        List<String> values = HandlerAnnotationValues.extract(annotation);
 
                         if (values.isEmpty()) {
                             String key = tier + ":" + resolver.getAnnotationType().getSimpleName() + ":*:state:" + stateKey;
@@ -223,33 +243,6 @@ public class BotHandlerLoader implements ApplicationRunner {
                                 m, bean, resolver, effectiveChatState, order, hasSpecificState));
                     });
         }
-    }
-
-    /**
-     * Extracts the {@code String[] value()} from a routing annotation via reflection.
-     *
-     * <p>Most routing annotations ({@code @BotCommand}, {@code @BotText},
-     * {@code @BotCallbackQuery}, etc.) declare a {@code String[] value()} element.
-     * Annotations without this element (e.g. catch-all types like {@code @BotContact})
-     * return an empty list, which causes the caller to treat the handler as a wildcard.</p>
-     *
-     * @param annotation the annotation instance to inspect; may be {@code null}
-     * @return the annotation values, or an empty list if none are available
-     */
-    private List<String> extractAnnotationValues(Annotation annotation) {
-        if (annotation == null) {
-            return List.of();
-        }
-        try {
-            Method valueMethod = annotation.annotationType().getMethod("value");
-            Object result = valueMethod.invoke(annotation);
-            if (result instanceof String[] arr) {
-                return Arrays.asList(arr);
-            }
-        } catch (NoSuchMethodException | InvocationTargetException | IllegalAccessException ignored) {
-            // annotation has no String[] value() — treat as wildcard
-        }
-        return List.of();
     }
 
     /**

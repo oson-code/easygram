@@ -1,31 +1,14 @@
-FROM imirsaburov/spring-builder:21-jdk-alpine as builder
+# Runtime image for the i18n-registration-bot sample.
+#
+# Build the jar first — the sample inherits from samples/pom.xml (samples-parent), which is not
+# published, so it cannot be built inside this directory's Docker context:
+#   mvn -f samples/pom.xml -pl i18n-registration-bot package -DskipTests
+# then: docker compose up --build   (from samples/i18n-registration-bot)
+FROM eclipse-temurin:21-jre
 
 ENV TZ="Asia/Tashkent"
-ENV HOME=/app
+WORKDIR /app
 
-RUN mkdir -p $HOME
-WORKDIR $HOME
+COPY target/*.jar /app/app.jar
 
-COPY pom.xml .
-RUN mvn dependency:go-offline -B
-
-COPY ./ ./
-
-RUN mvn -f $HOME/pom.xml package -DskipTests
-RUN mv ./target/*.jar /app/app.jar
-
-RUN ls -la
-
-FROM imirsaburov/spring-runner:21-jre-alpine
-
-ENV TZ="Asia/Tashkent"
-ENV HOME=/app
-
-RUN mkdir -p $HOME
-WORKDIR $HOME
-
-COPY --from=builder /app/app.jar /app/app.jar
-
-RUN ls -la
-
-ENTRYPOINT ["java", "-jar", "/app/app.jar" ]
+ENTRYPOINT ["java", "-jar", "/app/app.jar"]

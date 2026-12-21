@@ -6,8 +6,14 @@ import uz.osoncode.easygram.core.exceptionhandler.BotExceptionHandlerRegistry;
 import uz.osoncode.easygram.core.model.BotRequest;
 import uz.osoncode.easygram.core.model.BotResponse;
 
+import uz.osoncode.easygram.core.exceptionhandler.BotExceptionMethodHandler;
+
 import java.lang.reflect.InvocationTargetException;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Optional;
+import java.util.Set;
 
 /**
  * Immutable filter chain that sequentially invokes {@link BotFilter} instances before
@@ -22,13 +28,20 @@ import java.util.List;
  * If the exception originates from a reflective invocation, the underlying cause is
  * unwrapped from {@link InvocationTargetException} before being matched against
  * registered exception handlers in {@link BotExceptionHandlerRegistry}. If no handler is
- * found, the error is logged.
+ * found, the error is logged and rethrown.
+ *
+ * <p>An exception is routed exactly once — by the innermost chain link that observes it — so
+ * that a handler's reply is still delivered by {@code BotApiMethodsSenderFilter}. Outer links
+ * propagate an already-routed exception without invoking the handlers or logging it again.</p>
  *
  * @author Islom Mirsaburov
  * @since 0.0.1
  */
 @Slf4j
 public class DefaultBotFilterChain implements BotFilterChain {
+
+    /** Request attribute holding the unhandled exception an inner chain link has already routed. */
+    private static final String ROUTED_EXCEPTION_ATTRIBUTE = "easygram.routedException";
 
     /** Ordered list of filters to be applied to each request. */
     private final List<BotFilter> filters;
@@ -96,6 +109,12 @@ public class DefaultBotFilterChain implements BotFilterChain {
                 botDispatcher.dispatch(botRequest, botResponse);
             }
         } catch (Exception e) {
+            // An inner chain link has already routed this exception to the exception handlers
+            // (and logged it). Propagate it untouched so outer links do not route it again.
+            if (e == botRequest.getAttribute(ROUTED_EXCEPTION_ATTRIBUTE)) {
+                throw (RuntimeException) e;
+            }
+
             Throwable targetException;
             if (e instanceof InvocationTargetException a) {
                 targetException = a.getTargetException();
@@ -103,31 +122,53 @@ public class DefaultBotFilterChain implements BotFilterChain {
                 targetException = e;
             }
 
-            boolean handled = botExceptionHandlerRegistry.getBotHandlers()
-                    .stream()
-                    .filter(h -> h.supports(targetException, botRequest))
-                    .findFirst()
-                    .map(h -> {
-                        try {
-                            h.handle(botRequest, botResponse, targetException);
-                            return true;
-                        } catch (Exception handlerEx) {
-                            // If the exception handler itself throws, log the secondary failure
-                            // but preserve the original exception so callers see the root cause.
-                            log.warn("Exception handler '{}' threw a secondary exception while handling '{}' — secondary exception follows",
-                                    h.getClass().getSimpleName(), targetException.getClass().getSimpleName(), handlerEx);
-                            return false;
-                        }
-                    })
-                    .orElse(false);
-
             botRequest.setThrowable(targetException);
-            if (!handled) {
+            if (!routeToExceptionHandler(botRequest, botResponse, targetException)) {
                 log.error("No exception handler found for exception: ", targetException);
-                if (targetException instanceof RuntimeException re) throw re;
                 if (targetException instanceof Error er) throw er;
-                throw new RuntimeException("Unhandled exception during bot dispatch", targetException);
+                RuntimeException toThrow = targetException instanceof RuntimeException re
+                        ? re
+                        : new RuntimeException("Unhandled exception during bot dispatch", targetException);
+                botRequest.setAttribute(ROUTED_EXCEPTION_ATTRIBUTE, toThrow);
+                throw toThrow;
             }
         }
+    }
+
+    /**
+     * Finds the first exception handler that supports {@code exception} — or, failing that, one
+     * of its causes — and invokes it.
+     *
+     * <p>Causes are consulted (outermost first) only when no handler supports the exception
+     * itself, mirroring Spring MVC's {@code @ExceptionHandler} cause matching. This lets
+     * {@code @BotExceptionHandler(TelegramApiException.class)} catch a checked exception that the
+     * framework had to wrap in a {@link RuntimeException}.</p>
+     *
+     * @return {@code true} if a handler was found and completed without throwing
+     */
+    private boolean routeToExceptionHandler(BotRequest botRequest, BotResponse botResponse, Throwable exception) {
+        Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (Throwable candidate = exception;
+             candidate != null && visited.add(candidate);
+             candidate = candidate.getCause()) {
+            Throwable current = candidate;
+            Optional<BotExceptionMethodHandler<?>> handler = botExceptionHandlerRegistry.getBotHandlers()
+                    .stream()
+                    .filter(h -> h.supports(current, botRequest))
+                    .findFirst();
+            if (handler.isPresent()) {
+                try {
+                    handler.get().handle(botRequest, botResponse, current);
+                    return true;
+                } catch (Exception handlerEx) {
+                    // If the exception handler itself throws, log the secondary failure
+                    // but preserve the original exception so callers see the root cause.
+                    log.warn("Exception handler threw a secondary exception while handling '{}' — secondary exception follows",
+                            current.getClass().getSimpleName(), handlerEx);
+                    return false;
+                }
+            }
+        }
+        return false;
     }
 }

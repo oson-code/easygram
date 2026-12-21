@@ -5,6 +5,7 @@ import uz.osoncode.easygram.core.argumentresolver.BotArgumentResolverFactory;
 import uz.osoncode.easygram.core.chatstate.BotChatState;
 import uz.osoncode.easygram.core.chatstate.BotChatStateService;
 import uz.osoncode.easygram.core.exception.BotHandlerException;
+import uz.osoncode.easygram.core.handler.ChatStateValues;
 import uz.osoncode.easygram.core.handler.invocation.BotHandlerInvocationContext;
 import uz.osoncode.easygram.core.markup.MarkupAware;
 import uz.osoncode.easygram.core.model.BotRequest;
@@ -42,13 +43,28 @@ import java.util.function.Predicate;
  */
 public class BotExceptionMethodHandler<T extends Throwable> {
 
+    /**
+     * Priority of a handler declared inside a {@code @BotController}: it only handles exceptions
+     * raised while that controller handled the update, and it wins over advice handlers.
+     *
+     * @since 0.1.0
+     */
+    public static final int LOCAL_PRIORITY = 0;
+
+    /**
+     * Priority of a handler declared inside a {@code @BotControllerAdvice}.
+     *
+     * @since 0.1.0
+     */
+    public static final int ADVICE_PRIORITY = 1;
+
     /** The exact exception type this handler is bound to. */
     @Getter
     private final Class<T> exceptionType;
 
     /**
-     * Handler priority: {@code 0} for controller-local handlers,
-     * {@code 1} for global advice handlers. Lower value wins on tie.
+     * Handler priority: {@link #LOCAL_PRIORITY} for controller-local handlers,
+     * {@link #ADVICE_PRIORITY} for advice handlers. Lower value is consulted first.
      */
     @Getter
     private final int priority;
@@ -79,14 +95,15 @@ public class BotExceptionMethodHandler<T extends Throwable> {
     private final BotChatStateService botChatStateService;
 
     /**
-     * The effective {@link BotChatState} annotation (method-level wins over class-level).
-     * {@code null} means no state restriction — the handler applies to any state.
+     * Normalised states required by the effective {@link BotChatState} annotation (method-level
+     * wins over class-level). Empty means no state restriction — the handler applies to any state.
      */
-    private final BotChatState chatState;
+    private final Set<String> requiredStates;
 
     /**
-     * Predicate that restricts this advice handler to specific controller classes.
-     * Always {@code true} for controller-local handlers and globally-scoped advice.
+     * Predicate that restricts this handler to specific controller classes: the declaring
+     * controller for controller-local handlers, the advice's scope for advice handlers
+     * (always {@code true} for globally-scoped advice).
      */
     private final Predicate<Class<?>> controllerScopePredicate;
 
@@ -149,7 +166,7 @@ public class BotExceptionMethodHandler<T extends Throwable> {
         this.botArgumentResolverFactory = botArgumentResolverFactory;
         this.botReturnTypeHandlerFactory = botReturnTypeHandlerFactory;
         this.botChatStateService = botChatStateService;
-        this.chatState = chatState;
+        this.requiredStates = ChatStateValues.requiredStates(chatState);
         this.markupApplicationFilter = markupApplicationFilter;
         this.controllerScopePredicate = controllerScopePredicate;
     }
@@ -184,12 +201,14 @@ public class BotExceptionMethodHandler<T extends Throwable> {
 
     /**
      * Checks whether the dispatching controller class satisfies this handler's scope predicate.
-     * Returns {@code true} when no predicate was set or the controller class is unknown.
+     *
+     * <p>When no controller handled the update (e.g. the exception was thrown by a filter before
+     * dispatch), only advice handlers apply; controller-local handlers never do.</p>
      */
     private boolean matchesControllerScope(BotRequest botRequest) {
         Class<?> controllerClass = botRequest.getAttribute(BotRequestAttributes.CONTROLLER_CLASS, Class.class);
         if (controllerClass == null) {
-            return true;
+            return priority != LOCAL_PRIORITY;
         }
         return controllerScopePredicate.test(controllerClass);
     }
@@ -201,17 +220,13 @@ public class BotExceptionMethodHandler<T extends Throwable> {
      * <ul>
      *   <li>No {@link BotChatState} annotation is present (no restriction).</li>
      *   <li>The {@link BotChatStateService} is unavailable (module not present).</li>
-     *   <li>The declared state set is empty (matches any state).</li>
+     *   <li>The declared state set has no non-blank values (matches any state).</li>
      * </ul>
      * Returns {@code false} when the chat is absent, the current state is {@code null},
      * or the current state is not in the declared set.
      */
     private boolean matchesChatState(BotRequest botRequest) {
-        if (Objects.isNull(chatState) || Objects.isNull(botChatStateService)) {
-            return true;
-        }
-        Set<String> requiredStates = Set.of(chatState.value());
-        if (requiredStates.isEmpty()) {
+        if (requiredStates.isEmpty() || Objects.isNull(botChatStateService)) {
             return true;
         }
         if (Objects.isNull(botRequest.getChat())) {

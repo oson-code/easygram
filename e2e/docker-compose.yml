@@ -1,0 +1,165 @@
+# End-to-end environment: every sample bot talks to the Telegram mock instead of api.telegram.org.
+#   ./e2e/run.sh            build everything, start, run the scenarios, tear down
+#   docker compose -f e2e/docker-compose.yml -p easygram-e2e up -d --build --wait
+# Tokens are fake; the mock derives the bot id from the prefix before ':'.
+include:
+  - docker-compose.infra.yml
+
+x-bot: &bot
+  restart: "no"
+  depends_on:
+    telegram-mock:
+      condition: service_healthy
+  environment: &bot-env
+    EASYGRAM_TELEGRAMURL_SCHEMA: http
+    EASYGRAM_TELEGRAMURL_HOST: telegram-mock
+    EASYGRAM_TELEGRAMURL_PORT: "8081"
+    EASYGRAM_UPDATE_LONGPOLLING_TIMEOUTSECONDS: "20"
+    SERVER_PORT: "8080"
+    JAVA_TOOL_OPTIONS: "-Xms64m -Xmx320m -XX:+UseSerialGC"
+  healthcheck: &bot-health
+    # Any HTTP answer (404 included) means Tomcat is up.
+    test: ["CMD-SHELL", "curl -s -o /dev/null http://localhost:8080/ || exit 1"]
+    interval: 3s
+    timeout: 3s
+    retries: 60
+
+x-bot-dockerfile: &bot-dockerfile
+  dockerfile_inline: |
+    FROM eclipse-temurin:17-jre
+    WORKDIR /app
+    COPY *.jar app.jar
+    ENTRYPOINT ["java", "-jar", "/app/app.jar"]
+
+services:
+  # ── Direct transports ──────────────────────────────────────────────────────
+  longpolling-bot:
+    <<: *bot
+    build: { context: ../samples/longpolling-bot/target, <<: *bot-dockerfile }
+    image: easygram-e2e/longpolling-bot:local
+    environment:
+      <<: *bot-env
+      BOT_TOKEN: "1001:E2E-longpolling"
+
+  webhook-bot:
+    <<: *bot
+    build: { context: ../samples/webhook-bot/target, <<: *bot-dockerfile }
+    image: easygram-e2e/webhook-bot:local
+    environment:
+      <<: *bot-env
+      BOT_TOKEN: "1002:E2E-webhook"
+      EASYGRAM_UPDATE_WEBHOOK_URL: "https://webhook-bot.e2e/webhook"
+      EASYGRAM_UPDATE_WEBHOOK_SECRETTOKEN: "e2e-webhook_secret"
+
+  chatstate-bot:
+    <<: *bot
+    build: { context: ../samples/chatstate-bot/target, <<: *bot-dockerfile }
+    image: easygram-e2e/chatstate-bot:local
+    environment:
+      <<: *bot-env
+      BOT_TOKEN: "1003:E2E-chatstate"
+
+  i18n-registration-bot:
+    <<: *bot
+    build: { context: ../samples/i18n-registration-bot/target, <<: *bot-dockerfile }
+    image: easygram-e2e/i18n-registration-bot:local
+    ports:
+      - "18084:8080"
+    environment:
+      <<: *bot-env
+      BOT_TOKEN: "1004:E2E-i18n"
+
+  linkedlist-bot:
+    <<: *bot
+    build: { context: ../samples/linkedlist-bot/target, <<: *bot-dockerfile }
+    image: easygram-e2e/linkedlist-bot:local
+    ports:
+      - "18087:8080"
+    environment:
+      <<: *bot-env
+      BOT_TOKEN: "1007:E2E-linkedlist"
+      MANAGEMENT_OTLP_TRACING_ENDPOINT: http://tempo:4318/v1/traces
+
+  # ── RabbitMQ pipeline: longpolling-as-producer → rabbit → rabbit-consumer-bot (one token) ──
+  longpolling-as-producer:
+    <<: *bot
+    build: { context: ../samples/longpolling-as-producer/target, <<: *bot-dockerfile }
+    image: easygram-e2e/longpolling-as-producer:local
+    depends_on:
+      telegram-mock: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+    environment:
+      <<: *bot-env
+      BOT_TOKEN: "1005:E2E-rabbit"
+      SPRING_RABBITMQ_HOST: rabbitmq
+
+  rabbit-consumer-bot:
+    <<: *bot
+    build: { context: ../samples/rabbit-consumer-bot/target, <<: *bot-dockerfile }
+    image: easygram-e2e/rabbit-consumer-bot:local
+    depends_on:
+      telegram-mock: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+    environment:
+      <<: *bot-env
+      BOT_TOKEN: "1005:E2E-rabbit"
+      SPRING_RABBITMQ_HOST: rabbitmq
+
+  # ── Kafka pipeline: webhook-as-producer → kafka → kafka-consumer-bot (one token) ──
+  webhook-as-producer:
+    <<: *bot
+    build: { context: ../samples/webhook-as-producer/target, <<: *bot-dockerfile }
+    image: easygram-e2e/webhook-as-producer:local
+    depends_on:
+      telegram-mock: { condition: service_healthy }
+      kafka: { condition: service_healthy }
+    environment:
+      <<: *bot-env
+      BOT_TOKEN: "1006:E2E-kafka"
+      EASYGRAM_UPDATE_WEBHOOK_URL: "https://webhook-as-producer.e2e/webhook"
+      SPRING_KAFKA_BOOTSTRAPSERVERS: kafka:9092
+
+  kafka-consumer-bot:
+    <<: *bot
+    build: { context: ../samples/kafka-consumer-bot/target, <<: *bot-dockerfile }
+    image: easygram-e2e/kafka-consumer-bot:local
+    depends_on:
+      telegram-mock: { condition: service_healthy }
+      kafka: { condition: service_healthy }
+    environment:
+      <<: *bot-env
+      BOT_TOKEN: "1006:E2E-kafka"
+      SPRING_KAFKA_BOOTSTRAPSERVERS: kafka:9092
+      SERVER_PORT: "8080"
+
+  # ── Tracing pipeline: producer-bot (long polling) → kafka topic → tracing-bot (one token) ──
+  producer-bot:
+    <<: *bot
+    build: { context: ../samples/producer-bot/target, <<: *bot-dockerfile }
+    image: easygram-e2e/producer-bot:local
+    depends_on:
+      telegram-mock: { condition: service_healthy }
+      kafka: { condition: service_healthy }
+    environment:
+      <<: *bot-env
+      EASYGRAM_TOKEN: "1008:E2E-tracing"
+      EASYGRAM_MESSAGING_KAFKA_TOPIC: tracing-updates
+      SPRING_KAFKA_BOOTSTRAPSERVERS: kafka:9092
+
+  tracing-bot:
+    <<: *bot
+    build: { context: ../samples/tracing-bot/target, <<: *bot-dockerfile }
+    image: easygram-e2e/tracing-bot:local
+    depends_on:
+      telegram-mock: { condition: service_healthy }
+      kafka: { condition: service_healthy }
+    ports:
+      - "18086:8080"
+    environment:
+      <<: *bot-env
+      BOT_TOKEN: "1008:E2E-tracing"
+      EASYGRAM_MESSAGING_KAFKA_TOPIC: tracing-updates
+      EASYGRAM_MESSAGING_KAFKA_GROUPID: tracing-bot
+      SPRING_KAFKA_BOOTSTRAPSERVERS: kafka:9092
+      MANAGEMENT_OTLP_TRACING_ENDPOINT: http://tempo:4318/v1/traces
+      MANAGEMENT_ENDPOINT_HEALTH_SHOWDETAILS: always

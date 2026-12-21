@@ -113,14 +113,14 @@ Add the starter to your `pom.xml` — it includes all transports and the core en
 <dependency>
     <groupId>uz.osoncode.easygram</groupId>
     <artifactId>spring-boot-starter</artifactId>
-    <version>0.0.5</version>
+    <version>0.1.0</version>
 </dependency>
 ```
 
 ### Gradle (Kotlin DSL)
 
 ```kotlin
-implementation("uz.osoncode.easygram:spring-boot-starter:0.0.5")
+implementation("uz.osoncode.easygram:spring-boot-starter:0.1.0")
 ```
 
 > For broker publisher/consumer dependencies, see the relevant [module READMEs](#-module-documentation).
@@ -150,7 +150,7 @@ Only **one** transport is active at a time. See the linked module README for ful
 <dependency>
     <groupId>uz.osoncode.easygram</groupId>
     <artifactId>spring-boot-starter</artifactId>
-    <version>0.0.5</version>
+    <version>0.1.0</version>
 </dependency>
 ```
 
@@ -261,6 +261,7 @@ spring:
 
 easygram:
   i18n:
+    enabled: true             # required — i18n support is off unless enabled
     default-locale: en
 ```
 
@@ -344,7 +345,7 @@ git clone https://github.com/oson-code/easygram.git
 cd easygram
 
 # Install all library modules to local Maven repository
-mvn clean install -DskipTests -Dgpg.skip=true -Dmaven.javadoc.skip=true
+mvn clean install -DskipTests -Dmaven.javadoc.skip=true
 
 # Build runnable sample apps (optional)
 cd samples

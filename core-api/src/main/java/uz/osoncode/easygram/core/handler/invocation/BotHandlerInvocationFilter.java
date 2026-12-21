@@ -23,6 +23,9 @@ import java.lang.reflect.InvocationTargetException;
  *       applies {@code @BotForwardChatState} / {@code @BotClearChatState} after dispatch</li>
  * </ol>
  *
+ * <p>Filters run in ascending {@link #getOrder()} order. Use a negative order to run before the
+ * handler method is invoked, a value between the built-in constants to run between them, or
+ * keep the default ({@link Integer#MAX_VALUE}) to run after all built-ins.</p>
  * <p>Register a custom filter as a Spring {@code @Bean} to extend the pipeline without
  * modifying any framework class:</p>
  *
@@ -30,7 +33,7 @@ import java.lang.reflect.InvocationTargetException;
  * @Bean
  * public BotHandlerInvocationFilter auditFilter() {
  *     return new BotHandlerInvocationFilter() {
- *         public int getOrder() { return 0; }  // runs before built-ins
+ *         public int getOrder() { return -100; }  // negative: runs before the handler method is invoked
  *
  *         public void invoke(BotHandlerInvocationContext ctx, BotHandlerInvocationChain chain) {
  *             log.info("Invoking {}", ctx.getMethod().getName());

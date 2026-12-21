@@ -4,9 +4,11 @@ easygram:
   token: "${BOT_TOKEN}"
 
   update:
-    # NONE — no automatic Telegram transport is started.
-    # LinkedListBotUpdatePublisher enqueues updates; LinkedListBotConsumer dequeues and dispatches them.
-    transport: NONE
+    # LONG_POLLING receives updates from Telegram. With forward-only=true the publishing filter hands
+    # each update to LinkedListBotUpdatePublisher (enqueue) instead of the handlers; the
+    # LinkedListBotConsumer thread dequeues and dispatches them. (transport: NONE would start no
+    # transport at all, so nothing would ever be enqueued.)
+    transport: LONG_POLLING
 
   messaging:
     # true  → enqueue ONLY; local @BotController handlers are skipped on the producer path.

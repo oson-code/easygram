@@ -103,7 +103,13 @@ public final class LocalizedReply implements MarkupAware {
          * @return this builder
          */
         public Builder markupId(String markupId) {
-            options = options.withMarkupId(markupId);
+            // Only the id changes: markupParams / keyboard set earlier on this builder are kept
+            // (ReplyOptions.withMarkupId would reset them, which made the result call-order dependent).
+            options = new ReplyOptions(markupId, options.markupParams(), options.keyboard(),
+                    options.removeMarkup(), options.editMessage(), options.answerCallbackQuery(),
+                    options.callbackAlert(), options.callbackUrl(), options.callbackCacheTime(),
+                    options.parseMode(), options.disableNotification(), options.protectContent(),
+                    options.messageThreadId(), options.replyParameters(), options.linkPreviewOptions());
             return this;
         }
 
@@ -210,7 +216,13 @@ public final class LocalizedReply implements MarkupAware {
          * @since 0.0.5
          */
         public Builder callbackUrl(String callbackUrl) {
-            options = options.withCallbackUrl(callbackUrl);
+            // null clears the URL without turning on callback answering (same as PlainReply.Builder)
+            options = callbackUrl != null ? options.withCallbackUrl(callbackUrl)
+                    : new ReplyOptions(options.markupId(), options.markupParams(), options.keyboard(),
+                            options.removeMarkup(), options.editMessage(), options.answerCallbackQuery(),
+                            options.callbackAlert(), null, options.callbackCacheTime(),
+                            options.parseMode(), options.disableNotification(), options.protectContent(),
+                            options.messageThreadId(), options.replyParameters(), options.linkPreviewOptions());
             return this;
         }
 
@@ -223,7 +235,13 @@ public final class LocalizedReply implements MarkupAware {
          * @since 0.0.5
          */
         public Builder callbackCacheTime(Integer callbackCacheTime) {
-            options = options.withCallbackCacheTime(callbackCacheTime);
+            // null clears the cache time (withCallbackCacheTime takes an int and would NPE on unboxing)
+            options = callbackCacheTime != null ? options.withCallbackCacheTime(callbackCacheTime)
+                    : new ReplyOptions(options.markupId(), options.markupParams(), options.keyboard(),
+                            options.removeMarkup(), options.editMessage(), options.answerCallbackQuery(),
+                            options.callbackAlert(), options.callbackUrl(), null,
+                            options.parseMode(), options.disableNotification(), options.protectContent(),
+                            options.messageThreadId(), options.replyParameters(), options.linkPreviewOptions());
             return this;
         }
 

@@ -1,9 +1,9 @@
 package uz.osoncode.easygram.core.handler;
 
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.annotation.AnnotationUtils;
 import uz.osoncode.easygram.core.annotation.BotOrder;
+import uz.osoncode.easygram.core.bind.annotation.BotDefaultHandler;
 import uz.osoncode.easygram.core.chatstate.BotChatState;
 import uz.osoncode.easygram.core.chatstate.BotChatStateService;
 import uz.osoncode.easygram.core.handler.invocation.BotHandlerInvocationFilter;
@@ -47,13 +47,15 @@ import java.util.function.Predicate;
  * @see BotHandlerInvocationFilter
  */
 @Slf4j
-@RequiredArgsConstructor
 public class DefaultBotMethodHandlerFactory implements BotMethodHandlerFactory {
 
     /** Optional chat-state service used by {@link BotChatStateCondition}. */
     private final Optional<BotChatStateService> chatStateService;
 
-    /** Ordered invocation filters passed to every {@link BotMethodHandler}. */
+    /**
+     * Invocation filters passed to every {@link BotMethodHandler}, sorted by
+     * {@link BotHandlerInvocationFilter#getOrder()} ascending (stable for equal orders).
+     */
     private final List<BotHandlerInvocationFilter> invocationFilters;
 
     /**
@@ -61,6 +63,26 @@ public class DefaultBotMethodHandlerFactory implements BotMethodHandlerFactory {
      * Consulted once per method at startup; not invoked at request time.
      */
     private final List<BotHandlerConditionContributor> conditionContributors;
+
+    /**
+     * Creates the factory.
+     *
+     * <p>The invocation filters are sorted by {@link BotHandlerInvocationFilter#getOrder()}
+     * here: Spring injects them in bean-registration order, which would otherwise place a
+     * user-declared filter (or a user override of a built-in filter) ahead of
+     * {@code MethodInvocationFilter} regardless of its declared order.</p>
+     *
+     * @param chatStateService      optional chat-state service
+     * @param invocationFilters     invocation filters, in any order
+     * @param conditionContributors contributors of additional handler conditions
+     */
+    public DefaultBotMethodHandlerFactory(Optional<BotChatStateService> chatStateService,
+                                          List<BotHandlerInvocationFilter> invocationFilters,
+                                          List<BotHandlerConditionContributor> conditionContributors) {
+        this.chatStateService = chatStateService;
+        this.invocationFilters = invocationFilters.stream().sorted().toList();
+        this.conditionContributors = conditionContributors;
+    }
 
     /**
      * Creates a {@link BotMethodHandler} for the given controller method.
@@ -103,6 +125,12 @@ public class DefaultBotMethodHandlerFactory implements BotMethodHandlerFactory {
                 bean.getClass().getSimpleName(), method.getName(),
                 conditions.size(), order, hasChatStateRestriction);
 
-        return new BotMethodHandler(method, bean, supportsPredicate, invocationFilters, order, hasChatStateRestriction);
+        // A routing annotation with an explicitly empty value() (e.g. @BotCommand()) and the
+        // global @BotDefaultHandler are catch-alls: at equal order they sort after specific handlers.
+        boolean catchAll = annotation instanceof BotDefaultHandler
+                || HandlerAnnotationValues.hasEmptyValueArray(annotation);
+
+        return new BotMethodHandler(method, bean, supportsPredicate, invocationFilters, order,
+                hasChatStateRestriction, catchAll);
     }
 }

@@ -253,6 +253,30 @@ For control over **handler invocation** itself — argument resolution, return-t
 chat-state updates — implement `BotHandlerInvocationFilter` rather than `BotFilter`. These
 filters run after the dispatcher has chosen a handler. See [Architecture](../architecture).
 
+Invocation filters are sorted by `getOrder()` against the built-in stages in
+`BotHandlerInvocationFilterOrder`: `METHOD_INVOCATION` (0), `MARKUP_APPLICATION` (100),
+`RETURN_TYPE_DISPATCH` (200) and `CHAT_STATE_UPDATE` (300). Return a negative order to run
+before the handler method (e.g. a permission guard that skips `chain.proceed(ctx)`), a value
+between two stages to run there, or keep the default (`Integer.MAX_VALUE`) to run last.
+
+```java
+@Component
+public class AdminOnlyFilter implements BotHandlerInvocationFilter {
+    @Override
+    public int getOrder() {
+        return -100; // before METHOD_INVOCATION
+    }
+
+    @Override
+    public void invoke(BotHandlerInvocationContext ctx, BotHandlerInvocationChain chain)
+            throws InvocationTargetException, IllegalAccessException {
+        if (isAdmin(ctx.getRequest().getUser())) {
+            chain.proceed(ctx);
+        }
+    }
+}
+```
+
 ## Configuration Reference
 
 | Filter position | Order value | Typical use case |

@@ -12,7 +12,7 @@
 
     <groupId>uz.osoncode.easygram.samples</groupId>
     <artifactId>samples-parent</artifactId>
-    <version>0.0.7</version>
+    <version>0.1.0</version>
     <packaging>pom</packaging>
     <name>easygram :: samples</name>
     <description>Runnable sample applications for every easygram transport module</description>
@@ -34,7 +34,7 @@
         <java.version>17</java.version>
         <maven.compiler.source>17</maven.compiler.source>
         <maven.compiler.target>17</maven.compiler.target>
-        <library.version>0.0.7</library.version>
+        <library.version>0.1.0</library.version>
     </properties>
 
     <dependencyManagement>
@@ -42,6 +42,11 @@
             <dependency>
                 <groupId>uz.osoncode.easygram</groupId>
                 <artifactId>spring-boot-starter</artifactId>
+                <version>${library.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>uz.osoncode.easygram</groupId>
+                <artifactId>core-observability</artifactId>
                 <version>${library.version}</version>
             </dependency>
         </dependencies>

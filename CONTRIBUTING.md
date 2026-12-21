@@ -8,6 +8,7 @@ Thank you for your interest in contributing! This guide covers everything you ne
 - [Prerequisites](#prerequisites)
 - [Getting the Code](#getting-the-code)
 - [Building the Project](#building-the-project)
+- [End-to-end Tests](#end-to-end-tests)
 - [Project Structure](#project-structure)
 - [Running the Samples](#running-the-samples)
 - [Code Style](#code-style)
@@ -15,6 +16,7 @@ Thank you for your interest in contributing! This guide covers everything you ne
 - [Requesting Features](#requesting-features)
 - [Submitting a Pull Request](#submitting-a-pull-request)
 - [Commit Message Conventions](#commit-message-conventions)
+- [Releasing](#releasing)
 - [License](#license)
 
 ---
@@ -60,6 +62,23 @@ mvn install -DskipTests
 # Build a specific module
 mvn install -pl core-api -am
 ```
+
+No GPG key is needed: signing and Maven Central publishing only run in the `release` profile
+(see [Releasing](#releasing)).
+
+---
+
+## End-to-end Tests
+
+`e2e/` runs every sample bot in Docker against a mock Telegram Bot API, with real Kafka, RabbitMQ
+and Tempo (requires Docker with Compose v2 and Python 3):
+
+```bash
+e2e/run.sh            # build, start, run all scenarios, tear down
+e2e/run.sh --keep     # leave the containers running afterwards
+```
+
+See [e2e/README.md](e2e/README.md). CI runs the same suite on every pull request.
 
 ---
 
@@ -144,6 +163,7 @@ mvn spring-boot:run
 3. **Build and verify:**
    ```bash
    mvn install
+   e2e/run.sh   # optional locally — CI runs it on the pull request
    ```
 
 4. **Commit** following the [conventions below](#commit-message-conventions)
@@ -192,6 +212,50 @@ feat(core-api): add builder pattern to PlainReply
 fix(webhook): validate secret-token header before deserialization
 docs(transports): add jprq local testing guide to webhook-guide
 ```
+
+---
+
+## Releasing
+
+Releases are published to Maven Central by [`.github/workflows/release.yml`](.github/workflows/release.yml)
+when a GitHub release is published.
+
+1. **Set the release version** on a branch and merge it to `main` through a pull request. Every
+   module and both sample `library.version` properties must carry it (Maven Central versions are
+   immutable — a published version can never be replaced):
+   ```bash
+   mvn versions:set -DnewVersion=0.0.8 -DgenerateBackupPoms=false
+   mvn -f samples/pom.xml versions:set-property -Dproperty=library.version -DnewVersion=0.0.8 -DgenerateBackupPoms=false
+   mvn -f samples/pom.xml versions:set -DnewVersion=0.0.8 -DgenerateBackupPoms=false
+   mvn -f samples/producer-bot/pom.xml versions:set-property -Dproperty=library.version -DnewVersion=0.0.8 -DgenerateBackupPoms=false
+   ```
+2. **Publish a GitHub release** whose tag is the version (`0.0.8` or `v0.0.8`) on that commit.
+3. The workflow runs the full CI (build, tests, samples, e2e) on the tag, checks that the tag, the
+   modules and the samples all carry the same non-snapshot version, then signs the artifacts and
+   uploads them to the Central Portal with automatic publishing. The job finishes once Central
+   reports the release as published; it appears on Maven Central shortly after.
+
+The `publish` job runs in the `maven-central` GitHub environment; add required reviewers there for
+a manual approval step. It needs four secrets (repository or environment):
+
+| Secret | Value |
+|---|---|
+| `MAVEN_CENTRAL_USERNAME` | Central Portal user token — username (central.sonatype.com → Account → Generate User Token) |
+| `MAVEN_CENTRAL_PASSWORD` | Central Portal user token — password |
+| `MAVEN_GPG_KEY` | ASCII-armored private signing key: `gpg --armor --export-secret-keys <key-id>` |
+| `MAVEN_GPG_PASSPHRASE` | Passphrase of that key |
+
+The key's public part must be on a public key server (e.g. `gpg --keyserver keys.openpgp.org --send-keys <key-id>`).
+Running the workflow by hand (Actions → Release → Run workflow) never publishes:
+
+- **validate** (default): signs, uploads the bundle to the Central Portal, waits until Central has
+  validated it (signatures, POM metadata, sources, javadoc), then drops the deployment. Use it to
+  test the secrets and the artifacts before a release.
+- **dry-run**: builds and signs only; nothing is uploaded.
+
+To release from a workstation instead: `mvn -P release deploy`, with a `central` server holding the
+user token in `~/.m2/settings.xml` and the key in the local GPG keyring. Add
+`-DautoPublish=true -DwaitUntil=published` to skip the manual "Publish" step in the Central Portal.
 
 ---
 

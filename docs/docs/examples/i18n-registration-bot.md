@@ -90,14 +90,14 @@ The sample uses **`longpolling`** (which pulls in `core`, `core-api`, and `core-
     <dependency>
         <groupId>uz.osoncode.easygram</groupId>
         <artifactId>longpolling</artifactId>
-        <version>0.0.7</version>
+        <version>0.1.0</version>
     </dependency>
 
     <!-- i18n: BotMessageSource, BotKeyboardFactory, LocalizedReply -->
     <dependency>
         <groupId>uz.osoncode.easygram</groupId>
         <artifactId>core-i18n</artifactId>
-        <version>0.0.7</version>
+        <version>0.1.0</version>
     </dependency>
 </dependencies>
 ```
@@ -109,7 +109,7 @@ Alternatively, use the `spring-boot-starter` artifact to pull in all transports 
 <dependency>
     <groupId>uz.osoncode.easygram</groupId>
     <artifactId>spring-boot-starter</artifactId>
-    <version>0.0.7</version>
+    <version>0.1.0</version>
 </dependency>
 ```
 :::
@@ -702,7 +702,7 @@ present. `spring-boot-starter-validation` is already a transitive dependency of 
 
 ```bash
 # 1. Build and install the library modules
-mvn clean install -DskipTests -Dgpg.skip=true -Dmaven.javadoc.skip=true
+mvn clean install -DskipTests -Dmaven.javadoc.skip=true
 
 # 2. Run the sample
 cd samples/i18n-registration-bot

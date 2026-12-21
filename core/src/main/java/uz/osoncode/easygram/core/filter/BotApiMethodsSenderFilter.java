@@ -26,11 +26,12 @@ import java.util.Objects;
  *
  * <p><strong>Error classification:</strong> Telegram API errors are classified by HTTP status:
  * <ul>
- *   <li><em>4xx (client errors)</em> — logged as {@code ERROR} and <em>suppressed</em>.
+ *   <li><em>4xx (client errors) except 429</em> — logged as {@code ERROR} and <em>suppressed</em>.
  *       These are permanent failures (e.g. bad parse mode, forbidden, not found). Retrying
  *       the same message will never succeed, and re-throwing would cause broker transports such
  *       as RabbitMQ to enter an infinite requeue loop. Fix the message payload in your handler.</li>
- *   <li><em>5xx / network errors</em> — logged as {@code ERROR} and re-thrown so that
+ *   <li><em>429 (Too Many Requests), 5xx and network errors</em> — logged as {@code ERROR} and
+ *       re-thrown so that
  *       the caller (filter chain or transport layer) can apply its own retry strategy.</li>
  * </ul>
  *
@@ -39,6 +40,9 @@ import java.util.Objects;
  */
 @Slf4j
 public class BotApiMethodsSenderFilter implements BotFilter {
+
+    /** HTTP 429 — Telegram flood control; transient, unlike the other 4xx codes. */
+    private static final int TOO_MANY_REQUESTS = 429;
 
     /**
      * Returns the execution order of this filter.
@@ -105,7 +109,8 @@ public class BotApiMethodsSenderFilter implements BotFilter {
 
     /**
      * Returns {@code true} if {@code e} or any exception in its cause chain is a
-     * {@link TelegramApiRequestException} with an HTTP 4xx status code (400–499).
+     * {@link TelegramApiRequestException} with an HTTP 4xx status code (400–499) other than
+     * 429 (Too Many Requests), which is transient.
      *
      * <p>Such errors represent permanent client-side failures (bad request, forbidden,
      * not found). Retrying the same message payload will never succeed, so the caller
@@ -118,8 +123,9 @@ public class BotApiMethodsSenderFilter implements BotFilter {
         Throwable t = e;
         while (t != null) {
             if (t instanceof TelegramApiRequestException tae) {
-                int code = tae.getErrorCode();
-                return code >= 400 && code < 500;
+                Integer code = tae.getErrorCode();   // may be null when the response carried none
+                // 429 Too Many Requests is a 4xx but transient: rethrow so it can be retried.
+                return code != null && code >= 400 && code < 500 && code != TOO_MANY_REQUESTS;
             }
             t = t.getCause();
         }

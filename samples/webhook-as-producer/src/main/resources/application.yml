@@ -10,7 +10,7 @@ easygram:
     transport: WEBHOOK
     webhook:
       # Required: the public HTTPS URL Telegram will POST updates to
-      url: "https://example.com${easygram.update.webhook.path}"
+      url: "https://example.com/webhook"
 
   messaging:
     # true  → forward ONLY to broker; local @BotController handlers are skipped

@@ -44,7 +44,7 @@
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "sum(telegram_bot_update_seconds_count)",
+          "expr": "sum(easygram_update_seconds_count)",
           "instant": true,
           "legendFormat": "total"
         }
@@ -82,7 +82,7 @@
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "sum(rate(telegram_bot_update_seconds_count[5m]))",
+          "expr": "sum(rate(easygram_update_seconds_count[5m]))",
           "instant": true,
           "legendFormat": "req/s"
         }
@@ -120,7 +120,7 @@
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "sum(rate(telegram_bot_update_seconds_sum[5m])) / sum(rate(telegram_bot_update_seconds_count[5m]))",
+          "expr": "sum(rate(easygram_update_seconds_sum[5m])) / sum(rate(easygram_update_seconds_count[5m]))",
           "instant": true,
           "legendFormat": "avg"
         }
@@ -191,7 +191,7 @@
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "sum by (update_type) (rate(telegram_bot_update_seconds_count[5m]))",
+          "expr": "sum by (update_type) (rate(easygram_update_seconds_count[5m]))",
           "legendFormat": "{{update_type}}"
         }
       ]
@@ -218,17 +218,17 @@
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "histogram_quantile(0.50, sum by (le) (rate(telegram_bot_update_seconds_bucket[5m])))",
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(easygram_update_seconds_bucket[5m])))",
           "legendFormat": "P50"
         },
         {
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(telegram_bot_update_seconds_bucket[5m])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(easygram_update_seconds_bucket[5m])))",
           "legendFormat": "P95"
         },
         {
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(telegram_bot_update_seconds_bucket[5m])))",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(easygram_update_seconds_bucket[5m])))",
           "legendFormat": "P99"
         }
       ]
@@ -255,7 +255,7 @@
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "sum(rate(telegram_bot_update_seconds_count{error!=\"none\",error!=\"\"}[5m]))",
+          "expr": "sum(rate(easygram_update_seconds_count{error!=\"none\",error!=\"\"}[5m]))",
           "legendFormat": "errors/s"
         }
       ]
@@ -265,7 +265,7 @@
       "id": 8,
       "type": "timeseries",
       "title": "Max Processing Time",
-      "description": "Maximum observed processing time per scrape window (telegram_bot_update_seconds_max).",
+      "description": "Maximum observed processing time per scrape window (easygram_update_seconds_max).",
       "gridPos": { "h": 8, "w": 12, "x": 12, "y": 12 },
       "options": {
         "legend": { "calcs": ["max"], "displayMode": "list", "placement": "bottom" },
@@ -290,7 +290,7 @@
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "max by (update_type) (telegram_bot_update_seconds_max)",
+          "expr": "max by (update_type) (easygram_update_seconds_max)",
           "legendFormat": "{{update_type}}"
         }
       ]

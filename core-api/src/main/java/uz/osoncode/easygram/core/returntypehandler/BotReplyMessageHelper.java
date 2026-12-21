@@ -5,6 +5,7 @@ import org.telegram.telegrambots.meta.api.methods.AnswerCallbackQuery;
 import org.telegram.telegrambots.meta.api.methods.send.SendMessage;
 import org.telegram.telegrambots.meta.api.methods.updatingmessages.EditMessageReplyMarkup;
 import org.telegram.telegrambots.meta.api.methods.updatingmessages.EditMessageText;
+import org.telegram.telegrambots.meta.api.objects.CallbackQuery;
 import org.telegram.telegrambots.meta.api.objects.message.MaybeInaccessibleMessage;
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.InlineKeyboardMarkup;
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.ReplyKeyboard;
@@ -139,26 +140,29 @@ public final class BotReplyMessageHelper {
             Map<String, Object> markupParams,
             SendReplyOptions options) {
 
-        MaybeInaccessibleMessage original =
-                botRequest.getUpdate().getCallbackQuery().getMessage();
-        Long chatId = original.getChatId();
-        Integer messageId = original.getMessageId();
+        CallbackQuery callbackQuery = botRequest.getUpdate().getCallbackQuery();
+        MaybeInaccessibleMessage original = callbackQuery.getMessage();
 
-        // 1. Edit the message text
-        EditMessageText.EditMessageTextBuilder<?, ?> editBuilder = EditMessageText.builder()
-                .chatId(chatId)
-                .messageId(messageId)
-                .text(text);
+        // 1. Edit the message text. Callbacks from inline-mode messages carry no message — only an
+        //    inline_message_id — so the edit must target that instead of chat id + message id.
+        EditMessageText.EditMessageTextBuilder<?, ?> editBuilder = EditMessageText.builder().text(text);
+        EditMessageReplyMarkup.EditMessageReplyMarkupBuilder markupBuilder = EditMessageReplyMarkup.builder();
+        if (Objects.nonNull(original)) {
+            editBuilder.chatId(original.getChatId()).messageId(original.getMessageId());
+            markupBuilder.chatId(original.getChatId()).messageId(original.getMessageId());
+        } else {
+            editBuilder.inlineMessageId(callbackQuery.getInlineMessageId());
+            markupBuilder.inlineMessageId(callbackQuery.getInlineMessageId());
+        }
         if (Objects.nonNull(options) && Objects.nonNull(options.parseMode())) {
             editBuilder.parseMode(options.parseMode());
+        }
+        if (Objects.nonNull(options) && Objects.nonNull(options.linkPreviewOptions())) {
+            editBuilder.linkPreviewOptions(options.linkPreviewOptions());
         }
         botResponse.addBotApiMethod(editBuilder.build());
 
         // 2. Update the inline keyboard separately via EditMessageReplyMarkup
-        EditMessageReplyMarkup.EditMessageReplyMarkupBuilder markupBuilder =
-                EditMessageReplyMarkup.builder()
-                        .chatId(chatId)
-                        .messageId(messageId);
 
         if (removeMarkup) {
             markupBuilder.replyMarkup(InlineKeyboardMarkup.builder().build());
@@ -166,6 +170,10 @@ public final class BotReplyMessageHelper {
         } else if (keyboard instanceof InlineKeyboardMarkup inlineMarkup) {
             markupBuilder.replyMarkup(inlineMarkup);
             botResponse.addBotApiMethod(markupBuilder.build());
+        } else if (Objects.nonNull(keyboard)) {
+            log.warn("Keyboard {} is not supported by EditMessageReplyMarkup. " +
+                     "Only InlineKeyboardMarkup can be used in edit-message context; keyboard was skipped.",
+                    keyboard.getClass().getSimpleName());
         } else if (Objects.nonNull(markupId)) {
             applyRegistryMarkup(botRequest, registry, markupId, markupParams, markup -> {
                 if (markup instanceof InlineKeyboardMarkup inlineMarkup) {

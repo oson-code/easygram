@@ -11,7 +11,7 @@ import uz.osoncode.easygram.core.chatstate.BotChatState;
 import uz.osoncode.easygram.core.handler.BotHandlerLoader;
 import uz.osoncode.easygram.core.stereotype.BotController;
 
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatNoException;
 
 /**
@@ -34,13 +34,13 @@ class DuplicateHandlerConditionTest {
                 .withPropertyValues(TOKEN_PROP)
                 .withConfiguration(AutoConfigurations.of(CoreAutoConfiguration.class))
                 .withUserConfiguration(SameCommandSameController.class)
-                .run(ctx -> {
-                    BotHandlerLoader loader = ctx.getBean(BotHandlerLoader.class);
-                    assertThatThrownBy(() -> loader.run(null))
+                .run(ctx -> assertThat(ctx).hasFailed()
+                        // Registration runs while the context refreshes, so the duplicate
+                        // fails startup itself (before any transport could deliver updates).
+                        .getFailure()
                             .isInstanceOf(BeanCreationException.class)
                             .hasMessageContaining("/start")
-                            .hasMessageContaining("Duplicate handler mapping detected");
-                });
+                            .hasMessageContaining("Duplicate handler mapping detected"));
     }
 
     // ── scenario 2: same @BotCommand across two controllers ──────────────────
@@ -51,13 +51,13 @@ class DuplicateHandlerConditionTest {
                 .withPropertyValues(TOKEN_PROP)
                 .withConfiguration(AutoConfigurations.of(CoreAutoConfiguration.class))
                 .withUserConfiguration(StartCommandControllerA.class, StartCommandControllerB.class)
-                .run(ctx -> {
-                    BotHandlerLoader loader = ctx.getBean(BotHandlerLoader.class);
-                    assertThatThrownBy(() -> loader.run(null))
+                .run(ctx -> assertThat(ctx).hasFailed()
+                        // Registration runs while the context refreshes, so the duplicate
+                        // fails startup itself (before any transport could deliver updates).
+                        .getFailure()
                             .isInstanceOf(BeanCreationException.class)
                             .hasMessageContaining("/start")
-                            .hasMessageContaining("Duplicate handler mapping detected");
-                });
+                            .hasMessageContaining("Duplicate handler mapping detected"));
     }
 
     // ── scenario 3: same command but different @BotChatState — NOT a conflict ─
@@ -96,12 +96,12 @@ class DuplicateHandlerConditionTest {
                 .withPropertyValues(TOKEN_PROP)
                 .withConfiguration(AutoConfigurations.of(CoreAutoConfiguration.class))
                 .withUserConfiguration(TwoDefaultHandlersNoState.class)
-                .run(ctx -> {
-                    BotHandlerLoader loader = ctx.getBean(BotHandlerLoader.class);
-                    assertThatThrownBy(() -> loader.run(null))
+                .run(ctx -> assertThat(ctx).hasFailed()
+                        // Registration runs while the context refreshes, so the duplicate
+                        // fails startup itself (before any transport could deliver updates).
+                        .getFailure()
                             .isInstanceOf(BeanCreationException.class)
-                            .hasMessageContaining("Duplicate handler mapping detected");
-                });
+                            .hasMessageContaining("Duplicate handler mapping detected"));
     }
 
     // ── scenario 5b: two @BotDefaultHandler with different states — NOT a conflict
@@ -126,12 +126,12 @@ class DuplicateHandlerConditionTest {
                 .withPropertyValues(TOKEN_PROP)
                 .withConfiguration(AutoConfigurations.of(CoreAutoConfiguration.class))
                 .withUserConfiguration(TwoDefaultHandlersSameState.class)
-                .run(ctx -> {
-                    BotHandlerLoader loader = ctx.getBean(BotHandlerLoader.class);
-                    assertThatThrownBy(() -> loader.run(null))
+                .run(ctx -> assertThat(ctx).hasFailed()
+                        // Registration runs while the context refreshes, so the duplicate
+                        // fails startup itself (before any transport could deliver updates).
+                        .getFailure()
                             .isInstanceOf(BeanCreationException.class)
-                            .hasMessageContaining("Duplicate handler mapping detected");
-                });
+                            .hasMessageContaining("Duplicate handler mapping detected"));
     }
 
     // ── test controllers ──────────────────────────────────────────────────────

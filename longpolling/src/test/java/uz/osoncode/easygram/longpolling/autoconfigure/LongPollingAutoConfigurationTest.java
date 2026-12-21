@@ -5,6 +5,8 @@ import okhttp3.OkHttpClient;
 import okhttp3.Protocol;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
+import org.springframework.beans.factory.SmartInitializingSingleton;
+import org.springframework.beans.factory.ObjectProvider;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
@@ -85,6 +87,40 @@ class LongPollingAutoConfigurationTest {
     void noneTransport_doesNotRegisterLongPollingBot() {
         runner.withPropertyValues("easygram.update.transport=NONE")
                 .run(context -> assertThat(context).doesNotHaveBean(LongPollingBot.class));
+    }
+
+    @Test
+    void sessionIsNotPollingWhileSingletonsInitialize_soHandlersAreRegisteredFirst() {
+        // Handler/markup/exception-handler loaders register in afterSingletonsInstantiated();
+        // polling must not have started yet, or a startup backlog would hit an empty registry.
+        runner.withBean(PollingProbe.class).run(context -> {
+            assertThat(context).hasNotFailed();
+            assertThat(context.getBean(PollingProbe.class).pollingWhenSingletonsReady).isFalse();
+        });
+    }
+
+    @Test
+    void sessionStartsAndStopsWithContextLifecycle() {
+        runner.run(context -> {
+            LongPollingBot bot = context.getBean(LongPollingBot.class);
+            assertThat(bot.isRunning()).isTrue();
+            bot.stop();
+            assertThat(bot.isRunning()).isFalse();
+        });
+    }
+
+    static class PollingProbe implements SmartInitializingSingleton {
+        private final ObjectProvider<LongPollingBot> bot;
+        volatile Boolean pollingWhenSingletonsReady;
+
+        PollingProbe(ObjectProvider<LongPollingBot> bot) {
+            this.bot = bot;
+        }
+
+        @Override
+        public void afterSingletonsInstantiated() {
+            pollingWhenSingletonsReady = bot.getObject().isRunning();
+        }
     }
 
     // ── helpers ───────────────────────────────────────────────────────────────

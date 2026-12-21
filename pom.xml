@@ -5,7 +5,7 @@
 
     <groupId>uz.osoncode.easygram</groupId>
     <artifactId>parent</artifactId>
-    <version>0.0.7</version>
+    <version>0.1.0</version>
 
     <packaging>pom</packaging>
 
@@ -146,34 +146,49 @@
                 </executions>
             </plugin>
 
-            <!-- Sources -->
-            <plugin>
-                <groupId>org.sonatype.central</groupId>
-                <artifactId>central-publishing-maven-plugin</artifactId>
-                <version>0.9.0</version>
-                <extensions>true</extensions>
-                <configuration>
-                    <publishingServerId>central</publishingServerId>
-                </configuration>
-            </plugin>
-
-            <!-- GPG Signing -->
-            <plugin>
-                <groupId>org.apache.maven.plugins</groupId>
-                <artifactId>maven-gpg-plugin</artifactId>
-                <version>3.2.7</version>
-                <executions>
-                    <execution>
-                        <id>sign-artifacts</id>
-                        <phase>verify</phase>
-                        <goals>
-                            <goal>sign</goal>
-                        </goals>
-                    </execution>
-                </executions>
-            </plugin>
-
         </plugins>
     </build>
+
+    <profiles>
+        <!--
+            Release to Maven Central: mvn -P release deploy
+            Signs every artifact and uploads the bundle through the Central Portal (server id
+            "central" in settings.xml). Kept out of the default build so that a plain
+            "mvn install" needs no GPG key and "mvn deploy" cannot publish by accident.
+            CI (.github/workflows/release.yml) adds -Dgpg.signer=bc (key from MAVEN_GPG_KEY,
+            no gpg binary needed) and -DautoPublish=true -DwaitUntil=published.
+        -->
+        <profile>
+            <id>release</id>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.sonatype.central</groupId>
+                        <artifactId>central-publishing-maven-plugin</artifactId>
+                        <version>0.9.0</version>
+                        <extensions>true</extensions>
+                        <configuration>
+                            <publishingServerId>central</publishingServerId>
+                        </configuration>
+                    </plugin>
+
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-gpg-plugin</artifactId>
+                        <version>3.2.7</version>
+                        <executions>
+                            <execution>
+                                <id>sign-artifacts</id>
+                                <phase>verify</phase>
+                                <goals>
+                                    <goal>sign</goal>
+                                </goals>
+                            </execution>
+                        </executions>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+    </profiles>
 
 </project>

@@ -7,8 +7,9 @@ import java.util.List;
 import java.util.Objects;
 
 /**
- * Registry that stores {@link BotExceptionMethodHandler} instances and keeps them sorted
- * so that the most specific (deepest in the class hierarchy) exception type is matched first.
+ * Registry that stores {@link BotExceptionMethodHandler} instances and keeps them sorted so
+ * that controller-local handlers are matched before advice handlers and, within each group,
+ * the most specific (deepest in the class hierarchy) exception type is matched first.
  *
  * <p>When an exception is thrown during bot-handler execution, the registry's sorted list
  * allows callers to iterate and pick the first handler whose declared exception type is
@@ -50,26 +51,24 @@ public class BotExceptionHandlerRegistry {
     }
 
     /**
-     * Compares two exception handlers by the depth of their declared exception type in the
-     * class hierarchy, ordering more-specific types before less-specific ones.
+     * Compares two exception handlers by priority (controller-local before advice), then by the
+     * depth of their declared exception type in the class hierarchy, ordering more-specific types
+     * before less-specific ones. The list sort is stable, so equal handlers keep registration order.
      *
      * @param a the first handler to compare
      * @param b the second handler to compare
-     * @return a negative value if {@code a}'s exception type is more specific than {@code b}'s,
-     *         a positive value if less specific, or zero if equally specific
+     * @return a negative value if {@code a} should be consulted before {@code b},
+     *         a positive value if after, or zero if equal
      */
     private int compareSpecificity(
             BotExceptionMethodHandler<?> a,
             BotExceptionMethodHandler<?> b
     ) {
-        int depthCompare = getDepth(b.getExceptionType()) - getDepth(a.getExceptionType());
-        if (depthCompare != 0) return depthCompare;
+        // Controller-local handlers are consulted before advice handlers regardless of
+        // specificity (documented resolution order); within a group the most specific type wins.
         int priorityCompare = Integer.compare(a.getPriority(), b.getPriority());
         if (priorityCompare != 0) return priorityCompare;
-        // Stable tiebreak: canonical class name ensures deterministic ordering across JVM runs.
-        String aName = a.getClass().getCanonicalName();
-        String bName = b.getClass().getCanonicalName();
-        return aName != null ? aName.compareTo(bName != null ? bName : "") : 0;
+        return Integer.compare(getDepth(b.getExceptionType()), getDepth(a.getExceptionType()));
     }
 
     /**

@@ -1787,12 +1787,15 @@ public interface BotHandlerInvocationFilter {
 
 | Filter | Order constant | Purpose |
 |---|---|---|
-| `MethodInvocationFilter` | `METHOD_INVOCATION` (`MIN_VALUE`) | Resolves arguments and invokes the controller method |
-| `MarkupApplicationFilter` | `MARKUP_APPLICATION` (`MIN_VALUE + 1`) | Applies `@BotReplyMarkup`/`@BotClearMarkup` to the return value |
-| `ReturnTypeDispatchFilter` | `RETURN_TYPE_DISPATCH` (`MIN_VALUE + 2`) | Routes the return value to the matching `BotReturnTypeHandler` |
-| `ChatStateUpdateFilter` | `CHAT_STATE_UPDATE` (`MIN_VALUE + 3`) | Applies `@BotForwardChatState`/`@BotClearChatState` |
+| `MethodInvocationFilter` | `METHOD_INVOCATION` (`0`) | Resolves arguments and invokes the controller method |
+| `MarkupApplicationFilter` | `MARKUP_APPLICATION` (`100`) | Applies `@BotReplyMarkup`/`@BotClearMarkup` to the return value |
+| `ReturnTypeDispatchFilter` | `RETURN_TYPE_DISPATCH` (`200`) | Routes the return value to the matching `BotReturnTypeHandler` |
+| `ChatStateUpdateFilter` | `CHAT_STATE_UPDATE` (`300`) | Applies `@BotForwardChatState`/`@BotClearChatState` |
 
-Custom filters with `getOrder() < METHOD_INVOCATION` run before method execution (e.g. permission guards). Inserted between constants, they run at that stage.
+Invocation filters are sorted by `getOrder()` (lower runs first), so a bean that replaces a
+built-in filter keeps its position. Custom filters with a negative order run before the method is
+invoked (e.g. permission guards); values between the constants run at that stage; the default
+(`Integer.MAX_VALUE`) runs after all built-ins.
 
 ---
 
@@ -2586,7 +2589,7 @@ Auto-configured when `core-observability` is on the classpath via `BotActuatorAu
 |---|---|
 | `BotHealthIndicator` | Spring Boot actuator health check — reports `UP`/`DOWN` based on bot connectivity |
 | `BotInfoContributor` | Actuator `/info` endpoint — exposes bot username, id, and active transport type |
-| `BotObservabilityFilter` | `BotFilter` at `BotFilterOrder.OBSERVATION` — wraps every update in a Micrometer observation span; emits `easygram.update` timing metric and `easygram.update.error_total` counter (tagged with `exception` class name since 0.0.7). `MeterRegistry` is optional since 0.0.7 — module starts gracefully without Micrometer. |
+| `BotObservabilityFilter` | `BotFilter` at `BotFilterOrder.OBSERVATION` — wraps every update in a Micrometer observation span; emits `easygram.update` timing metric and, since 0.0.7, the `easygram.handler.errors` counter (tagged with the `exception` class name). `MeterRegistry` is optional since 0.0.7 — module starts gracefully without Micrometer. |
 
 All three beans are `@ConditionalOnMissingBean` — replace any with a custom `@Bean`.
 
@@ -2615,10 +2618,13 @@ Custom filters that need to run **after** context is set but **before** the hand
 
 | Constant | Value | Built-in filter |
 |---|---|---|
-| `METHOD_INVOCATION` | `Integer.MIN_VALUE` | Resolves args and invokes the controller method |
-| `MARKUP_APPLICATION` | `MIN_VALUE + 1` | Applies `@BotReplyMarkup` / `@BotClearMarkup` to return value |
-| `RETURN_TYPE_DISPATCH` | `MIN_VALUE + 2` | Routes return value to `BotReturnTypeHandler` |
-| `CHAT_STATE_UPDATE` | `MIN_VALUE + 3` | Applies `@BotForwardChatState` / `@BotClearChatState` |
+| `METHOD_INVOCATION` | `0` | Resolves args and invokes the controller method |
+| `MARKUP_APPLICATION` | `100` | Applies `@BotReplyMarkup` / `@BotClearMarkup` to return value |
+| `RETURN_TYPE_DISPATCH` | `200` | Routes return value to `BotReturnTypeHandler` |
+| `CHAT_STATE_UPDATE` | `300` | Applies `@BotForwardChatState` / `@BotClearChatState` |
+
+Use a negative order to run before the handler method, a value between two constants to run
+at that stage, or keep the default `Integer.MAX_VALUE` to run after all built-ins.
 
 ---
 

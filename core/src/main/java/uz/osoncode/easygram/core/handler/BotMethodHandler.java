@@ -2,6 +2,7 @@ package uz.osoncode.easygram.core.handler;
 
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.aop.support.AopUtils;
 import uz.osoncode.easygram.core.handler.invocation.BotHandlerInvocationContext;
 import uz.osoncode.easygram.core.handler.invocation.BotHandlerInvocationFilter;
 import uz.osoncode.easygram.core.handler.invocation.DefaultBotHandlerInvocationChain;
@@ -87,7 +88,15 @@ public class BotMethodHandler implements BotHandler {
     private final boolean hasChatStateRestriction;
 
     /**
-     * Creates a new {@code BotMethodHandler}.
+     * {@code true} when this handler is a catch-all for its update kind (e.g. an empty
+     * {@code @BotCommand()} or {@code @BotDefaultHandler}). Used as a second tie-breaker in
+     * {@link #compareTo}: at equal {@link #order}, a catch-all sorts after a specific handler so
+     * that it only receives updates "not handled by a more specific mapping".
+     */
+    private final boolean catchAll;
+
+    /**
+     * Creates a new, non-catch-all {@code BotMethodHandler}.
      *
      * @param method                  the controller method to invoke
      * @param bean                    the controller bean that owns the method
@@ -103,12 +112,36 @@ public class BotMethodHandler implements BotHandler {
                             List<BotHandlerInvocationFilter> invocationFilters,
                             int order,
                             boolean hasChatStateRestriction) {
+        this(method, bean, supportsPredicate, invocationFilters, order, hasChatStateRestriction, false);
+    }
+
+    /**
+     * Creates a new {@code BotMethodHandler}.
+     *
+     * @param method                  the controller method to invoke
+     * @param bean                    the controller bean that owns the method
+     * @param supportsPredicate       predicate composed from {@link BotHandlerCondition}s
+     *                                that decides whether this handler matches a request
+     * @param invocationFilters       ordered list of filters that process each invocation
+     * @param order                   sort priority; lower values are checked first
+     * @param hasChatStateRestriction {@code true} if this handler requires a specific chat state
+     * @param catchAll                {@code true} if this handler is a catch-all for its update kind
+     * @since 0.1.0
+     */
+    public BotMethodHandler(Method method,
+                            Object bean,
+                            Predicate<BotRequest> supportsPredicate,
+                            List<BotHandlerInvocationFilter> invocationFilters,
+                            int order,
+                            boolean hasChatStateRestriction,
+                            boolean catchAll) {
         this.method = method;
         this.bean = bean;
         this.supportsPredicate = supportsPredicate;
         this.invocationFilters = invocationFilters;
         this.order = order;
         this.hasChatStateRestriction = hasChatStateRestriction;
+        this.catchAll = catchAll;
     }
 
     /**
@@ -126,11 +159,13 @@ public class BotMethodHandler implements BotHandler {
     }
 
     /**
-     * Compares this handler to another by order, then by state-restriction as a tie-breaker.
+     * Compares this handler to another by order, then by state-restriction, then by
+     * catch-all status as tie-breakers.
      *
      * <p>When two handlers share the same {@link #order} value, a state-specific handler
      * (one with {@code hasChatStateRestriction = true}) sorts before a state-agnostic one,
-     * ensuring the more-specific handler is evaluated first.</p>
+     * and a specific handler sorts before a catch-all one, ensuring the more-specific handler
+     * is evaluated first.</p>
      *
      * @param o the other handler to compare against
      * @return negative if this handler has higher priority, positive if lower, 0 if equal
@@ -144,6 +179,8 @@ public class BotMethodHandler implements BotHandler {
         if (o instanceof BotMethodHandler other) {
             if (this.hasChatStateRestriction && !other.hasChatStateRestriction) return -1;
             if (!this.hasChatStateRestriction && other.hasChatStateRestriction) return 1;
+            if (!this.catchAll && other.catchAll) return -1;
+            if (this.catchAll && !other.catchAll) return 1;
         }
         return 0;
     }
@@ -162,7 +199,7 @@ public class BotMethodHandler implements BotHandler {
     @Override
     public void handle(BotRequest botRequest, BotResponse botResponse) throws InvocationTargetException, IllegalAccessException {
         log.trace("Dispatching to handler: {}.{}()", bean.getClass().getSimpleName(), method.getName());
-        botRequest.setAttribute(BotRequestAttributes.CONTROLLER_CLASS, bean.getClass());
+        botRequest.setAttribute(BotRequestAttributes.CONTROLLER_CLASS, AopUtils.getTargetClass(bean));
         BotHandlerInvocationContext context = new BotHandlerInvocationContext(botRequest, botResponse, method, bean);
         new DefaultBotHandlerInvocationChain(invocationFilters).proceed(context);
     }

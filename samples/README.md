@@ -254,7 +254,7 @@ management:
         include: health,info,prometheus,metrics
 ```
 
-**Dependencies:** `spring-boot-starter` (includes `core-i18n`, `core-chatstate`, `core-observability` transitively)
+**Dependencies:** `spring-boot-starter` (includes `core-i18n` and `core-chatstate` transitively) and `core-observability` (declared explicitly — it is optional in the starter)
 
 **Supported locales:** English (`en`), Uzbek (`uz`), Russian (`ru`)
 

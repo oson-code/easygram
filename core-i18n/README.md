@@ -30,6 +30,7 @@ spring:
 
 easygram:
   i18n:
+    enabled: true               # required — i18n support is off unless enabled
     default-locale: en          # fallback when user language is unknown
 ```
 
@@ -371,14 +372,14 @@ Message bundle:
 ```properties
 # bot.properties
 help.text         = Here is the help text.
-welcome.message   = Welcome, %s!
+welcome.message   = Welcome, {0}!
 status.ready      = System is ready to accept commands.
 ```
 
 ```properties
 # bot_uz.properties
 help.text         = Mana yordam matni.
-welcome.message   = Xush kelibsiz, %s!
+welcome.message   = Xush kelibsiz, {0}!
 status.ready      = Tizim buyruqlarni qabul qilishga tayyordir.
 ```
 

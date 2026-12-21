@@ -28,7 +28,7 @@ Producer Bot  →  [RabbitMQ Exchange]  →  [Queue: easygram-updates]
 <dependency>
     <groupId>uz.osoncode.easygram</groupId>
     <artifactId>spring-boot-starter</artifactId>
-    <version>0.0.7</version>
+    <version>0.1.0</version>
 </dependency>
 
 <!-- Required: spring-amqp is marked optional in messaging-api -->
@@ -44,7 +44,7 @@ Or without the starter:
 <dependency>
     <groupId>uz.osoncode.easygram</groupId>
     <artifactId>messaging-api</artifactId>
-    <version>0.0.7</version>
+    <version>0.1.0</version>
 </dependency>
 <dependency>
     <groupId>org.springframework.boot</groupId>
@@ -176,35 +176,32 @@ Open the RabbitMQ Management UI at [http://localhost:15672](http://localhost:156
 
 ## Error Handling & Reliability {#error-handling--reliability}
 
-### ACK-always policy (no infinite requeue loops)
+### Reject-without-requeue policy (no infinite requeue loops)
 
-`RabbitBotUpdateListener` always **ACKs** every AMQP message, regardless of whether
-processing succeeded or failed. This is intentional:
+When processing a message fails, `RabbitBotUpdateListener` logs the error and throws
+`AmqpRejectAndDontRequeueException`, so the AMQP container **rejects the message without
+requeueing it**:
 
-- If a Telegram API call fails with a **4xx error** (e.g. `400 Bad Request: can't parse
-  entities`), resending the same message payload will never succeed. Re-throwing the
-  exception would cause the AMQP container to NACK and requeue the same broken message
-  indefinitely — a poison-message loop.
-- If a message has **malformed JSON** or causes any other exception during deserialization or
-  dispatch, the same infinite-requeue problem applies.
+- A message with **malformed JSON**, or one that fails during dispatch, would fail the same way
+  on every redelivery. Requeueing it would create a poison-message loop, so it is never requeued.
+- If the queue has a **Dead-Letter Exchange (DLX)**, the rejected message is routed there for
+  inspection or replay. Without a DLX, the broker discards it.
+- Telegram **4xx** rejections never reach this point: they are suppressed at the sender layer
+  (see below), so the update counts as processed and the message is ACKed normally.
 
-The failed message is logged at `ERROR` level with the full stack trace and then dropped:
+The failed message is logged at `ERROR` level with the full stack trace:
 
 ```
 ERROR [botRabbitListenerContainer-1] — [messageId=263056385] Failed to process RabbitMQ message
-  — ACKing to prevent requeue loop; check the error above
+  — rejecting without requeue (dead-lettered if the queue has a DLX)
 ```
 
 ### Dead-Letter Exchange (DLX) for failed-message routing
 
-If you need to inspect or replay failed messages instead of dropping them, configure a
-Dead-Letter Exchange on the RabbitMQ broker. When the consumer ACKs a message after a
-processing error, you cannot retroactively route it to a DLX — but you can set up DLX
-**before** the consumer starts:
+To keep failed messages instead of dropping them, declare the update queue with a DLX before
+the consumer starts:
 
 ```yaml
-# Declare DLX bindings via RabbitMQ Management or at application startup
-# Example: route failed messages from easygram-updates to easygram-dlx
 easygram:
   messaging:
     rabbit:
@@ -221,11 +218,9 @@ rabbitmqadmin declare queue name=easygram-updates \
   arguments='{"x-dead-letter-exchange":"easygram-dlx","x-dead-letter-routing-key":"failed"}'
 ```
 
-:::info Why ACK-always instead of DLX-on-nack
-For Telegram bots, the most common failures are permanent (bad parse mode, forbidden,
-chat not found). Automatic requeue would cause the same message to be retried thousands of
-times per second. ACK-always with an explicit DLX is the correct pattern: you get visibility
-into failed messages without the poison-message loop.
+:::info Why reject-without-requeue
+Automatic requeue would retry a broken message thousands of times per second. Rejecting without
+requeue avoids the loop, and with a DLX you still get visibility into failed messages.
 :::
 
 ### 4xx Telegram errors: suppressed at the sender layer
@@ -235,15 +230,15 @@ Telegram errors before they can reach the AMQP layer:
 
 | Error type | Behavior |
 |---|---|
-| **4xx (400–499)** | Logged as `ERROR`, **suppressed** — not propagated to exception handlers |
-| **5xx / network errors** | Logged as `ERROR`, **re-thrown** — reaches your `@BotExceptionHandler` |
+| **4xx (400–499) except 429** | Logged as `ERROR`, **suppressed** — not propagated to exception handlers |
+| **429 Too Many Requests, 5xx, network errors** | Logged as `ERROR`, **re-thrown** — reaches your `@BotExceptionHandler` |
 
 This means a `400 Bad Request: can't parse entities` error is silently dropped (after
-logging) and the message is ACKed normally. Only transient 5xx or network errors are
+logging) and the message is ACKed normally. Only transient errors (429, 5xx, network) are
 surfaced to your exception handlers:
 
 ```java
-// Receives 5xx and network errors only — 4xx are suppressed before this runs
+// Receives 429, 5xx and network errors only — other 4xx are suppressed before this runs
 @BotExceptionHandler(TelegramApiException.class)
 public void onTelegramError(TelegramApiException e) {
     log.error("Transient Telegram error: {}", e.getMessage());

@@ -14,6 +14,7 @@ import uz.osoncode.easygram.core.chatstate.BotChatStateService;
 import uz.osoncode.easygram.core.markup.BotMarkupRegistry;
 import uz.osoncode.easygram.core.markup.MarkupAware;
 import uz.osoncode.easygram.core.reply.PlainReply;
+import uz.osoncode.easygram.core.util.Strings;
 
 import java.lang.reflect.InvocationTargetException;
 import java.util.Objects;
@@ -103,6 +104,11 @@ public class MarkupApplicationFilter implements BotHandlerInvocationFilter {
                 if (Objects.nonNull(clearMarkup)) {
                     log.debug("Clearing markup for method '{}'", context.getMethod().getName());
                     context.setReturnValue(markupAware.removeMarkup());
+                } else if (markupAware.isRemoveMarkup()) {
+                    // An explicit removeMarkup() on the return value overrides every fallback
+                    // (@BotReplyMarkup, state-bound keyboard) — see MarkupAware precedence rules.
+                    log.debug("Return value of method '{}' removes markup — skipping markup fallbacks",
+                            context.getMethod().getName());
                 } else if (Objects.nonNull(replyMarkup)
                         && Objects.isNull(markupAware.getKeyboard())
                         && Objects.isNull(markupAware.getMarkupId())) {
@@ -170,7 +176,8 @@ public class MarkupApplicationFilter implements BotHandlerInvocationFilter {
             BotForwardChatState forwardState =
                     AnnotationUtils.findAnnotation(context.getMethod(), BotForwardChatState.class);
             if (Objects.nonNull(forwardState)) {
-                effectiveState = forwardState.value();
+                // A blank value (BotForwardChatState.ANY) clears the state → no state keyboard.
+                effectiveState = Strings.isBlank(forwardState.value()) ? null : forwardState.value();
             } else {
                 effectiveState = chatStateService
                         .filter(s -> Objects.nonNull(context.getRequest().getChat()))

@@ -6,7 +6,7 @@
     <parent>
         <groupId>uz.osoncode.easygram</groupId>
         <artifactId>parent</artifactId>
-        <version>0.0.7</version>
+        <version>0.1.0</version>
     </parent>
     <artifactId>spring-boot-starter</artifactId>
     <name>${project.groupId}:${project.artifactId}</name>
@@ -38,6 +38,18 @@
             <artifactId>core-observability</artifactId>
             <version>${project.version}</version>
             <optional>true</optional>
+        </dependency>
+
+        <!-- Tests: cross-module auto-configuration ordering (observability vs transports) -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-actuator</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
         </dependency>
     </dependencies>
 </project>
