@@ -35,9 +35,10 @@ public class EditMessageReplyAction implements BotReplyAction {
 
     @Override
     public boolean supports(ReplyOptions options, BotRequest request) {
-        return !options.callbackAlert()
-                && options.editMessage()
-                && request.getUpdate().hasCallbackQuery();
+        // editMessage only applies to callback updates, where a callback alert takes precedence.
+        return options.editMessage()
+                && request.getUpdate().hasCallbackQuery()
+                && !options.callbackAlert();
     }
 
     @Override

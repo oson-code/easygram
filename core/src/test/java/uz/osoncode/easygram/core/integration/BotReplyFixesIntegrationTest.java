@@ -3,10 +3,13 @@ package uz.osoncode.easygram.core.integration;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.telegram.telegrambots.meta.api.methods.AnswerCallbackQuery;
+import org.telegram.telegrambots.meta.api.methods.send.SendMessage;
 import org.telegram.telegrambots.meta.api.methods.updatingmessages.EditMessageText;
 import org.telegram.telegrambots.meta.api.objects.LinkPreviewOptions;
 import uz.osoncode.easygram.core.autoconfigure.CoreAutoConfiguration;
 import uz.osoncode.easygram.core.bind.annotation.BotCallbackQuery;
+import uz.osoncode.easygram.core.bind.annotation.BotText;
 import uz.osoncode.easygram.core.handler.BotHandlerLoader;
 import uz.osoncode.easygram.core.model.BotResponse;
 import uz.osoncode.easygram.core.reply.PlainReply;
@@ -62,6 +65,32 @@ class BotReplyFixesIntegrationTest {
         });
     }
 
+    @Test
+    void callbackAlert_onMessageUpdate_stillSendsMessage() {
+        runner.run(ctx -> {
+            ctx.getBean(BotHandlerLoader.class).run(null);
+            BotResponse response = IntegrationTestSupport.dispatch(ctx,
+                    BotCommandRoutingIntegrationTest.buildMessageUpdate("alert", 1L));
+
+            assertThat(response.getBotApiMethods())
+                    .singleElement()
+                    .isInstanceOfSatisfying(SendMessage.class, m -> assertThat(m.getText()).isEqualTo("careful"));
+        });
+    }
+
+    @Test
+    void callbackAlert_onCallbackUpdate_onlyAnswersCallback() {
+        runner.run(ctx -> {
+            ctx.getBean(BotHandlerLoader.class).run(null);
+            BotResponse response = IntegrationTestSupport.dispatch(ctx,
+                    IntegrationTestSupport.callbackUpdate("alert-cb", 1L, true));
+
+            assertThat(response.getBotApiMethods())
+                    .singleElement()
+                    .isInstanceOfSatisfying(AnswerCallbackQuery.class, a -> assertThat(a.getShowAlert()).isTrue());
+        });
+    }
+
     @BotController
     public static class ReplyController {
 
@@ -69,6 +98,16 @@ class BotReplyFixesIntegrationTest {
         public PlainReply edit() {
             return PlainReply.of("edited").withEditMessage()
                     .withLinkPreviewOptions(LinkPreviewOptions.builder().isDisabled(true).build());
+        }
+
+        @BotText("alert")
+        public PlainReply alert() {
+            return PlainReply.of("careful").withCallbackAlert();
+        }
+
+        @BotCallbackQuery("alert-cb")
+        public PlainReply alertCallback() {
+            return PlainReply.of("careful").withCallbackAlert();
         }
     }
 }

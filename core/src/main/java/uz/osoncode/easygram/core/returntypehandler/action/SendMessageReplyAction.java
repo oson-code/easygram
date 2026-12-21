@@ -35,8 +35,11 @@ public class SendMessageReplyAction implements BotReplyAction {
 
     @Override
     public boolean supports(ReplyOptions options, BotRequest request) {
-        return !options.callbackAlert()
-                && (!options.editMessage() || !request.getUpdate().hasCallbackQuery());
+        boolean callbackUpdate = request.getUpdate().hasCallbackQuery();
+        // A callback alert replaces the message only when there is a callback to answer;
+        // on any other update the message is still sent.
+        return !(options.callbackAlert() && callbackUpdate)
+                && (!options.editMessage() || !callbackUpdate);
     }
 
     @Override
