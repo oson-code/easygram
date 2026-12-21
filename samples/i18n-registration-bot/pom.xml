@@ -26,6 +26,13 @@
             <artifactId>spring-boot-starter</artifactId>
         </dependency>
 
+        <!-- Metrics (easygram.update timer), update spans and the bot health indicator.
+             Optional in spring-boot-starter, so it must be declared to be used. -->
+        <dependency>
+            <groupId>uz.osoncode.easygram</groupId>
+            <artifactId>core-observability</artifactId>
+        </dependency>
+
         <!-- Actuator: /actuator/health, /actuator/info, /actuator/prometheus -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
