@@ -261,6 +261,7 @@ spring:
 
 easygram:
   i18n:
+    enabled: true             # required — i18n support is off unless enabled
     default-locale: en
 ```
 
