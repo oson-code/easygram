@@ -30,9 +30,9 @@ jobs:
     # Holds the publishing secrets; add required reviewers to it for a manual approval gate.
     environment: maven-central
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
