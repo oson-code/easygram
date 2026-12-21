@@ -98,10 +98,12 @@ public class BotObservabilityFilter implements BotFilter {
     /**
      * Wraps the remaining filter chain in a Micrometer {@link Observation}.
      *
-     * <p>The observation is started before the chain runs. After the chain returns (all
-     * exceptions are swallowed by {@code DefaultBotFilterChain}), the error is read from
-     * {@link BotRequest#getThrowable()} and recorded on the observation so that error-rate
-     * metrics and span status are set correctly.</p>
+     * <p>The observation is started before the chain runs and is made current (opened in scope)
+     * while the chain runs. When an exception was handled by an {@code @BotExceptionHandler} the
+     * chain returns normally and the error is read from {@link BotRequest#getThrowable()}; an
+     * unhandled exception propagates and is recorded as it passes through. Either way the error
+     * is recorded on the observation so that error-rate metrics and span status are set
+     * correctly.</p>
      *
      * @param botRequest  the current request context
      * @param botResponse the mutable response object
@@ -122,7 +124,9 @@ public class BotObservabilityFilter implements BotFilter {
         }
 
         observation.start();
-        try {
+        // Make the observation current for the rest of the chain, so that handler code, the
+        // Telegram client and message publishers create child spans and log the trace id.
+        try (Observation.Scope ignored = observation.openScope()) {
             filterChain.doFilter(botRequest, botResponse);
             if (Objects.nonNull(botRequest.getThrowable())) {
                 observation.error(botRequest.getThrowable());
