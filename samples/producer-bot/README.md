@@ -76,21 +76,31 @@ docker compose -f docker-compose.rabbit.yml up --build
 All properties are Spring Boot property names — set them directly in `.env` or as container
 environment variables. See `.env.example` for the complete list with defaults.
 
+> The compose files pass `.env` through `env_file`, but the `bot` service also sets some
+> properties in its `environment:` block (`forward-only`, `producer.type`, the Kafka topic or
+> RabbitMQ exchange/queue/routing key, `create-if-absent`, and the broker connection). Compose
+> gives `environment:` precedence over `env_file`, so change those in the compose file, not in
+> `.env`.
+
 | Property | Default | Description |
 |---|---|---|
 | `easygram.token` | *(required)* | Bot token from @BotFather |
 | `easygram.update.transport` | `LONG_POLLING` | `LONG_POLLING` or `WEBHOOK` |
 | `easygram.update.webhook.url` | *(required for WEBHOOK)* | Public HTTPS URL |
 | `easygram.update.webhook.path` | `/webhook` | Local endpoint path |
-| `easygram.update.webhook.secret-token` | — | Optional HMAC header secret |
+| `easygram.update.webhook.secret-token` | — | Optional shared secret Telegram sends in the `X-Telegram-Bot-Api-Secret-Token` header |
 | `easygram.messaging.producer.type` | `KAFKA` | `KAFKA` or `RABBIT` |
 | `easygram.messaging.forward-only` | `true` | Skip local handlers after publish |
+| `easygram.messaging.fail-on-publish-error` | `false` | Rethrow broker publish failures instead of logging them |
 | `easygram.messaging.kafka.topic` | `easygram-updates` | Kafka topic name |
 | `easygram.messaging.kafka.create-if-absent` | `true` | Auto-create topic |
+| `easygram.messaging.kafka.partitions` | `1` | Partitions when auto-creating |
+| `easygram.messaging.kafka.replication-factor` | `1` | Replication factor when auto-creating |
 | `spring.kafka.bootstrap-servers` | `kafka:9092` | Kafka bootstrap servers |
 | `easygram.messaging.rabbit.exchange` | `easygram-exchange` | RabbitMQ exchange |
 | `easygram.messaging.rabbit.queue` | `easygram-updates` | RabbitMQ queue |
 | `easygram.messaging.rabbit.routing-key` | `easygram.updates` | Routing key |
+| `easygram.messaging.rabbit.create-if-absent` | `true` | Auto-create exchange, queue and binding |
 | `spring.rabbitmq.host` | `rabbitmq` | RabbitMQ hostname |
 | `spring.rabbitmq.port` | `5672` | RabbitMQ port |
 | `spring.rabbitmq.username` | `rabbit` | RabbitMQ username |
@@ -100,8 +110,11 @@ environment variables. See `.env.example` for the complete list with defaults.
 
 ## Build manually
 
+The image builds the project with Maven inside Docker, resolving Easygram `0.1.0` from Maven
+Central — no local library build is needed.
+
 ```bash
-# Build the Docker image
+# Build the Docker image (from samples/producer-bot)
 docker build -t easygram-producer-bot .
 
 # Run against an existing Kafka
