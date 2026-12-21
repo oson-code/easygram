@@ -50,8 +50,10 @@ public enum BotTransportType {
 
     /**
      * No direct transport — neither long-polling, webhook, nor any broker consumer is started
-     * automatically. Use this when the application manages its own update ingestion
-     * (e.g. an in-memory queue as in {@code linkedlist-bot}).
+     * automatically. Use this when the application receives updates itself and feeds them to the
+     * framework (e.g. a custom update source or a test harness). Note that a
+     * {@code BotUpdatePublisher} alone does not ingest updates: publishing happens in the filter
+     * chain of an update that a transport has already received.
      *
      * @since 0.0.7
      */
