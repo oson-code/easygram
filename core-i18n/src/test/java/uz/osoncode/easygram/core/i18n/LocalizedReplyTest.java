@@ -93,4 +93,28 @@ class LocalizedReplyTest {
         assertThat(original.getMarkupId()).isNull();
         assertThat(modified.getMarkupId()).isEqualTo("other_menu");
     }
+
+    // ── builder: markupId() must not discard earlier settings; null callback values ──
+
+    @Test
+    void builder_markupIdAfterParams_keepsParams() {
+        Map<String, Object> params = Map.of("page", 2);
+        LocalizedReply reply = LocalizedReply.builder().key("k").markupParams(params).markupId("list").build();
+        assertThat(reply.getMarkupId()).isEqualTo("list");
+        assertThat(reply.getMarkupParams()).isEqualTo(params);
+    }
+
+    @Test
+    void builder_nullCallbackCacheTime_doesNotThrow() {
+        LocalizedReply reply = LocalizedReply.builder().key("k").callbackCacheTime(null).build();
+        assertThat(reply.getCallbackCacheTime()).isNull();
+        assertThat(reply.isAnswerCallbackQuery()).isFalse();
+    }
+
+    @Test
+    void builder_nullCallbackUrl_doesNotEnableCallbackAnswer() {
+        LocalizedReply reply = LocalizedReply.builder().key("k").callbackUrl(null).build();
+        assertThat(reply.getCallbackUrl()).isNull();
+        assertThat(reply.isAnswerCallbackQuery()).isFalse();
+    }
 }
