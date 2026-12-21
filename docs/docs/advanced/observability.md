@@ -15,7 +15,8 @@ health at `/actuator/health`, and a **`BotInfoContributor`** that exposes bot me
 
 ## Add Dependencies
 
-`spring-boot-starter` includes `core-observability` automatically. For individual modules:
+`core-observability` is **not** pulled in by `spring-boot-starter` — it is an optional dependency
+there (since 0.0.7), so applications can run without Micrometer or Actuator. Declare it explicitly:
 
 ```xml
 <dependency>
