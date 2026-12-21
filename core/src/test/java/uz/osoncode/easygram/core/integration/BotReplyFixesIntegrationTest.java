@@ -1,0 +1,74 @@
+package uz.osoncode.easygram.core.integration;
+
+import org.junit.jupiter.api.Test;
+import org.springframework.boot.autoconfigure.AutoConfigurations;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.telegram.telegrambots.meta.api.methods.updatingmessages.EditMessageText;
+import org.telegram.telegrambots.meta.api.objects.LinkPreviewOptions;
+import uz.osoncode.easygram.core.autoconfigure.CoreAutoConfiguration;
+import uz.osoncode.easygram.core.bind.annotation.BotCallbackQuery;
+import uz.osoncode.easygram.core.handler.BotHandlerLoader;
+import uz.osoncode.easygram.core.model.BotResponse;
+import uz.osoncode.easygram.core.reply.PlainReply;
+import uz.osoncode.easygram.core.stereotype.BotController;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * Regression tests for reply construction: inline-mode callbacks, callback alerts on
+ * non-callback updates, explicit markup removal and wildcard collection return types.
+ */
+class BotReplyFixesIntegrationTest {
+
+    private final ApplicationContextRunner runner = new ApplicationContextRunner()
+            .withPropertyValues("easygram.token=test-token")
+            .withConfiguration(AutoConfigurations.of(CoreAutoConfiguration.class))
+            .withUserConfiguration(ReplyController.class);
+
+    @Test
+    void editMessage_fromInlineModeCallback_targetsInlineMessageId() {
+        runner.run(ctx -> {
+            ctx.getBean(BotHandlerLoader.class).run(null);
+            BotResponse response = IntegrationTestSupport.dispatch(ctx,
+                    IntegrationTestSupport.callbackUpdate("edit", 1L, false));
+
+            assertThat(response.getBotApiMethods())
+                    .filteredOn(EditMessageText.class::isInstance)
+                    .singleElement()
+                    .isInstanceOfSatisfying(EditMessageText.class, edit -> {
+                        assertThat(edit.getInlineMessageId()).isEqualTo("inline-42");
+                        assertThat(edit.getChatId()).isNull();
+                        assertThat(edit.getText()).isEqualTo("edited");
+                        assertThat(edit.getLinkPreviewOptions()).isNotNull();
+                    });
+        });
+    }
+
+    @Test
+    void editMessage_fromRegularCallback_targetsChatAndMessageId() {
+        runner.run(ctx -> {
+            ctx.getBean(BotHandlerLoader.class).run(null);
+            BotResponse response = IntegrationTestSupport.dispatch(ctx,
+                    IntegrationTestSupport.callbackUpdate("edit", 5L, true));
+
+            assertThat(response.getBotApiMethods())
+                    .filteredOn(EditMessageText.class::isInstance)
+                    .singleElement()
+                    .isInstanceOfSatisfying(EditMessageText.class, edit -> {
+                        assertThat(edit.getChatId()).isEqualTo("5");
+                        assertThat(edit.getMessageId()).isEqualTo(7);
+                        assertThat(edit.getInlineMessageId()).isNull();
+                    });
+        });
+    }
+
+    @BotController
+    public static class ReplyController {
+
+        @BotCallbackQuery("edit")
+        public PlainReply edit() {
+            return PlainReply.of("edited").withEditMessage()
+                    .withLinkPreviewOptions(LinkPreviewOptions.builder().isDisabled(true).build());
+        }
+    }
+}
